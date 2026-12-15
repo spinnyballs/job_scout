@@ -16,4 +16,5 @@ Standalone native Kotlin + Jetpack Compose Android app for **Job Scout** — foc
 1. Open the `job_scout_android/` folder in **Android Studio** (Ladybug or newer, JDK 17).
 2. Let Gradle sync dependencies.
 3. Click **Build → Build Bundle(s) / APK(s) → Build APK(s)** (or run directly on your Android phone via USB debugging).
+   From a terminal instead: `./gradlew assembleDebug` (needs JDK 17+ and the Android SDK, found through `ANDROID_HOME` or `sdk.dir` in `local.properties`). The APK lands in `app/build/outputs/apk/debug/`.
 4. On first launch, open the **Settings** tab and enter your `DEEPSEEK_API_KEY` and/or `GEMINI_API_KEY`.
