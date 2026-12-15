@@ -226,7 +226,6 @@ fun JobsScreen(
                 items(jobs, key = { "${statusFilter ?: "all"}_${it.id}" }) { job ->
                     SwipeableJobItem(
                         job = job,
-                        statusFilter = statusFilter,
                         isActiveTailoring = job.id == activeTailorId,
                         isQueuedTailoring = job.id in tailorQueue && job.id != activeTailorId,
                         onClick = { onSelectJob(job) },
@@ -468,7 +467,6 @@ private data class SwipeSpec(
 @Composable
 private fun SwipeableJobItem(
     job: JobRecord,
-    statusFilter: String?,
     isActiveTailoring: Boolean,
     isQueuedTailoring: Boolean,
     onClick: () -> Unit,
@@ -476,27 +474,30 @@ private fun SwipeableJobItem(
     onEnqueueTailor: () -> Unit,
     onRequestResetTailored: () -> Unit
 ) {
+    // Swipe actions follow the job's own pipeline status, not the selected
+    // filter, so the "All" view never moves a job backwards.
+    val status = job.status
     val startSpec: SwipeSpec?
     val endSpec: SwipeSpec?
 
-    when (statusFilter) {
-        null, "discovered" -> {
+    when (status) {
+        JobStatus.DISCOVERED -> {
             startSpec = SwipeSpec("Shortlist", Icons.Default.Star, Color(0xFF15803D))
             endSpec = SwipeSpec("Skip", Icons.Default.Close, Color(0xFFDC2626))
         }
-        "shortlisted" -> {
+        JobStatus.SHORTLISTED -> {
             startSpec = SwipeSpec("Queue Tailor", Icons.Default.AutoAwesome, Color(0xFF1D4ED8))
             endSpec = SwipeSpec("Skip", Icons.Default.Close, Color(0xFFDC2626))
         }
-        "tailored" -> {
+        JobStatus.TAILORED -> {
             startSpec = SwipeSpec("Applied", Icons.Default.DoneAll, Color(0xFF15803D))
             endSpec = SwipeSpec("Reset PDFs", Icons.Default.DeleteSweep, Color(0xFFD97706))
         }
-        "applied" -> {
+        JobStatus.APPLIED -> {
             startSpec = SwipeSpec("Interview", Icons.Default.Check, Color(0xFF1D4ED8))
             endSpec = SwipeSpec("No Reply", Icons.Default.Close, Color(0xFF64748B))
         }
-        "interview" -> {
+        JobStatus.INTERVIEW -> {
             startSpec = null
             endSpec = SwipeSpec("Rejected", Icons.Default.Close, Color(0xFFDC2626))
         }
@@ -516,7 +517,7 @@ private fun SwipeableJobItem(
         return
     }
 
-    val currentFilter by rememberUpdatedState(statusFilter)
+    val currentStatus by rememberUpdatedState(status)
     val currentOnSwipeStatus by rememberUpdatedState(onSwipeStatus)
     val currentOnEnqueueTailor by rememberUpdatedState(onEnqueueTailor)
     val currentOnRequestResetTailored by rememberUpdatedState(onRequestResetTailored)
@@ -525,20 +526,22 @@ private fun SwipeableJobItem(
         confirmValueChange = { value ->
             when (value) {
                 SwipeToDismissBoxValue.StartToEnd -> {
-                    when (currentFilter) {
-                        null, "discovered" -> currentOnSwipeStatus(JobStatus.SHORTLISTED)
-                        "shortlisted" -> currentOnEnqueueTailor()
-                        "tailored" -> currentOnSwipeStatus(JobStatus.APPLIED)
-                        "applied" -> currentOnSwipeStatus(JobStatus.INTERVIEW)
+                    when (currentStatus) {
+                        JobStatus.DISCOVERED -> currentOnSwipeStatus(JobStatus.SHORTLISTED)
+                        JobStatus.SHORTLISTED -> currentOnEnqueueTailor()
+                        JobStatus.TAILORED -> currentOnSwipeStatus(JobStatus.APPLIED)
+                        JobStatus.APPLIED -> currentOnSwipeStatus(JobStatus.INTERVIEW)
+                        else -> Unit
                     }
                     false
                 }
                 SwipeToDismissBoxValue.EndToStart -> {
-                    when (currentFilter) {
-                        null, "discovered", "shortlisted" -> currentOnSwipeStatus(JobStatus.SKIPPED)
-                        "tailored" -> currentOnRequestResetTailored()
-                        "applied" -> currentOnSwipeStatus(JobStatus.NO_REPLY)
-                        "interview" -> currentOnSwipeStatus(JobStatus.REJECTED)
+                    when (currentStatus) {
+                        JobStatus.DISCOVERED, JobStatus.SHORTLISTED -> currentOnSwipeStatus(JobStatus.SKIPPED)
+                        JobStatus.TAILORED -> currentOnRequestResetTailored()
+                        JobStatus.APPLIED -> currentOnSwipeStatus(JobStatus.NO_REPLY)
+                        JobStatus.INTERVIEW -> currentOnSwipeStatus(JobStatus.REJECTED)
+                        else -> Unit
                     }
                     false
                 }
