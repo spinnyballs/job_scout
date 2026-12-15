@@ -15,6 +15,7 @@ import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
@@ -46,7 +47,7 @@ fun JobDetailScreen(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
-    var extraAngle by remember(job.id) { mutableStateOf("") }
+    var extraAngle by rememberSaveable(job.id) { mutableStateOf("") }
     val originDomain = remember(job.id, job.url, job.matchedQueries) {
         if (job.source == "manual") {
             ManualJobParser.extractUrlDomain(job.url)
