@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Settings
@@ -90,6 +91,9 @@ private fun JobScoutApp(vm: MainViewModel) {
     val pendingPastePrefill by vm.pendingPastePrefill.collectAsState()
 
     var currentTab by remember { mutableIntStateOf(0) }
+    // Lives above the list/detail switch so going back to the list keeps the
+    // previous scroll position instead of jumping to the top.
+    val jobsListState = rememberLazyListState()
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
     var lastBackPressMs by remember { mutableLongStateOf(0L) }
@@ -238,7 +242,8 @@ private fun JobScoutApp(vm: MainViewModel) {
                             onSelectJob = { vm.selectJob(it) },
                             onSwipeStatus = { job, status -> vm.swipeStatusChange(job, status) },
                             onEnqueueTailor = { vm.enqueueTailor(it) },
-                            onResetTailored = { vm.resetTailoredToShortlisted(it) }
+                            onResetTailored = { vm.resetTailoredToShortlisted(it) },
+                            listState = jobsListState
                         )
                         1 -> ProfileScreen(
                             profile = profile,
