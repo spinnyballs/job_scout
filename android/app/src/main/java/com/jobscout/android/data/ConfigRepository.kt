@@ -22,26 +22,22 @@ class ConfigRepository(private val context: Context) {
     private val configFile = File(context.filesDir, "scanner_config.json")
     private val profileFile = File(context.filesDir, "candidate_profile.json")
 
-    private fun openEncryptedPrefs(name: String): SharedPreferences =
+    private val secretsPrefs: SharedPreferences by lazy {
         try {
             val masterKey = MasterKey.Builder(context)
                 .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
                 .build()
             EncryptedSharedPreferences.create(
                 context,
-                name,
+                "job_scout_secrets",
                 masterKey,
                 EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
                 EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
             )
         } catch (_: Exception) {
-            context.getSharedPreferences("${name}_fallback", Context.MODE_PRIVATE)
+            context.getSharedPreferences("job_scout_secrets_fallback", Context.MODE_PRIVATE)
         }
-
-    private val secretsPrefs: SharedPreferences by lazy { openEncryptedPrefs("job_scout_secrets") }
-
-    // Kept apart from secretsPrefs so the desktop token never shows up in the API key list.
-    private val syncSecretsPrefs: SharedPreferences by lazy { openEncryptedPrefs("job_scout_sync_secrets") }
+    }
 
     fun loadConfig(): ScannerConfig {
         if (!configFile.exists()) {
@@ -109,16 +105,47 @@ class ConfigRepository(private val context: Context) {
     }
 
     // --- Desktop pairing token (issued by Desktop's /api/sync/pair) ---
+    // Kept in its own encrypted file so it never shows up in the API key list. If the Keystore
+    // is unusable the token is held in memory only (re-pair after restart), never in plaintext.
 
-    fun getDesktopSyncToken(): String =
-        syncSecretsPrefs.getString("desktop_sync_token", "")?.trim() ?: ""
+    private val syncSecretsPrefs: SharedPreferences? by lazy {
+        try {
+            val masterKey = MasterKey.Builder(context)
+                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                .build()
+            EncryptedSharedPreferences.create(
+                context,
+                "job_scout_sync_secrets",
+                masterKey,
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    @Volatile
+    private var memoryOnlySyncToken: String = ""
+
+    fun getDesktopSyncToken(): String {
+        val prefs = syncSecretsPrefs ?: return memoryOnlySyncToken
+        // A restored backup can't be decrypted on a new device; treat that as "not paired".
+        return runCatching { prefs.getString("desktop_sync_token", "")?.trim() }.getOrNull() ?: ""
+    }
 
     fun setDesktopSyncToken(token: String) {
-        syncSecretsPrefs.edit().putString("desktop_sync_token", token.trim()).apply()
+        val prefs = syncSecretsPrefs
+        if (prefs == null) {
+            memoryOnlySyncToken = token.trim()
+        } else {
+            prefs.edit().putString("desktop_sync_token", token.trim()).apply()
+        }
     }
 
     fun clearDesktopSyncToken() {
-        syncSecretsPrefs.edit().remove("desktop_sync_token").apply()
+        memoryOnlySyncToken = ""
+        syncSecretsPrefs?.edit()?.remove("desktop_sync_token")?.apply()
     }
 
     fun maskKey(value: String): String =
