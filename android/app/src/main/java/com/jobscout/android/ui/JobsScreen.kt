@@ -5,7 +5,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -65,7 +67,10 @@ fun JobsScreen(
     onSelectJob: (JobRecord) -> Unit,
     onSwipeStatus: (JobRecord, JobStatus) -> Unit,
     onEnqueueTailor: (Long) -> Unit,
-    onResetTailored: (Long) -> Unit
+    onResetTailored: (Long) -> Unit,
+    // Hoisted by the caller so the scroll position survives this screen
+    // leaving composition (opening a job's detail page, switching tabs).
+    listState: LazyListState = rememberLazyListState()
 ) {
     var showImportDialog by remember { mutableStateOf(false) }
     var importModeTab by remember { mutableIntStateOf(0) } // 0 = SEEK Link, 1 = Paste JD
@@ -219,6 +224,7 @@ fun JobsScreen(
             }
         } else {
             LazyColumn(
+                state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
