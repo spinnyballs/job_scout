@@ -32,6 +32,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.jobscout.android.ui.AddJobRequest
 import com.jobscout.android.ui.ActivityStrip
+import com.jobscout.android.ui.DraftChatUi
 import androidx.core.content.ContextCompat
 import com.jobscout.android.ui.JobDetailScreen
 import com.jobscout.android.ui.JobsScreen
@@ -119,6 +120,8 @@ private fun JobScoutApp(vm: MainViewModel) {
     val activeTailorId by vm.activeTailorId.collectAsState()
     val undoOffer by vm.undoOffer.collectAsState()
     val tailorProgress by vm.tailorProgress.collectAsState()
+    val draftChats by vm.draftChats.collectAsState()
+    val draftChatSending by vm.draftChatSending.collectAsState()
     val desktopSyncUrl by vm.desktopSyncUrl.collectAsState()
     val lastSyncSummary by vm.lastSyncSummary.collectAsState()
     val desktopPaired by vm.desktopPaired.collectAsState()
@@ -205,6 +208,11 @@ private fun JobScoutApp(vm: MainViewModel) {
         if (selectedJob != null) {
             val job = selectedJob!!
             val waiting = tailorQueue.filter { it != activeTailorId }
+            LaunchedEffect(job.id) { vm.loadDraftChat(job.id) }
+            val chatMessages = draftChats[job.id].orEmpty()
+            val chatCostHint = remember(job.id, job.tailoredPackage, chatMessages.size, config.llm) {
+                vm.draftChatCostHint(job)
+            }
             JobDetailScreen(
                 job = job,
                 snackbarHostState = snackbarHostState,
@@ -219,7 +227,15 @@ private fun JobScoutApp(vm: MainViewModel) {
                 onStatusChange = { j, status -> vm.changeStatus(j, status) },
                 onStopTailor = { vm.stopTailor(it) },
                 onResetTailored = { vm.resetTailoredToShortlisted(it) },
-                activityStrip = activityStrip
+                activityStrip = activityStrip,
+                draftChat = DraftChatUi(
+                    messages = chatMessages,
+                    sending = job.id in draftChatSending,
+                    costHint = chatCostHint,
+                    onSend = { vm.sendDraftChat(job.id, it) },
+                    onUndo = { vm.undoDraftChatChange(job.id, it) },
+                    onClear = { vm.clearDraftChat(job.id) }
+                )
             )
         } else {
             Scaffold(
