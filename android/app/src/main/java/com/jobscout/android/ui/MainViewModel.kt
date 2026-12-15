@@ -28,6 +28,8 @@ import com.jobscout.android.network.LlmProviderRegistry
 import com.jobscout.android.network.SeekClient
 import com.jobscout.android.network.SyncClient
 import com.jobscout.android.pdf.WebViewPdfRenderer
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
@@ -90,6 +92,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _busyMessage = MutableStateFlow<String?>(null)
     val busyMessage: StateFlow<String?> = _busyMessage.asStateFlow()
+
+    /** The long task behind [busyMessage]. Only one runs at a time, and the person can cancel it. */
+    private var busyWork: Job? = null
+
+    private fun launchBusy(block: suspend CoroutineScope.() -> Unit) {
+        if (busyWork?.isActive == true) {
+            val current = _busyMessage.value ?: "the current task"
+            _toastMessage.value = "Still working on: $current"
+            return
+        }
+        busyWork = viewModelScope.launch(block = block)
+    }
+
+    fun cancelBusyWork() {
+        val work = busyWork?.takeIf { it.isActive } ?: return
+        work.cancel()
+        _busyMessage.value = null
+        _toastMessage.value = "Cancelled"
+    }
 
     private val _toastMessage = MutableStateFlow<String?>(null)
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
@@ -235,6 +256,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             }
                         }
                     } catch (e: Exception) {
+                        if (e is CancellationException) throw e
                         errors.add("${q.name}: ${e.message}")
                     }
                     _scanProgress.value = _scanProgress.value.copy(
@@ -319,6 +341,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     message = "Done: $newCount new jobs ($fetched scanned)"
                 )
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 _scanProgress.value = _scanProgress.value.copy(
                     isRunning = false,
                     stage = "error",
@@ -345,8 +368,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         extraAngle: String = "",
         onImported: ((JobRecord) -> Unit)? = null
     ) {
-        viewModelScope.launch {
-            _busyMessage.value = "Importing SEEK job..."
+        launchBusy {
+            _busyMessage.value = "Importing SEEK job…"
             try {
                 val cfg = _config.value
                 val (boardId, extId) = SeekClient.parseSeekUrlOrId(rawUrl, cfg.defaultBoard)
@@ -383,6 +406,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     "Imported: ${enriched.title}"
                 }
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 _toastMessage.value = "Import failed: ${e.message}"
             } finally {
                 _busyMessage.value = null
@@ -404,13 +428,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         extraAngle: String = "",
         onImported: ((JobRecord) -> Unit)? = null
     ) {
-        viewModelScope.launch {
+        launchBusy {
             val rawJd = descriptionText.trim()
             if (rawJd.length < 20) {
                 _toastMessage.value = "Please paste the job description text (at least a few lines)."
-                return@launch
+                return@launchBusy
             }
-            _busyMessage.value = "Parsing & importing pasted JD..."
+            _busyMessage.value = "Parsing & importing pasted JD…"
             try {
                 val cfg = _config.value
                 val formatted = ManualJobParser.formatPastedJd(rawJd)
@@ -546,6 +570,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     else -> "Imported: $finalTitle · $finalCompany (Score ${breakdown.score})"
                 }
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 _toastMessage.value = "Paste import failed: ${e.message}"
             } finally {
                 _busyMessage.value = null
@@ -567,13 +592,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
     fun probeSalary(jobId: Long) {
-        viewModelScope.launch {
-            val rec = onDb { getJob(jobId) } ?: return@launch
+        launchBusy {
+            val rec = onDb { getJob(jobId) } ?: return@launchBusy
             if (rec.source == "manual") {
                 _toastMessage.value = "Hidden salary probing is only available for SEEK-listed jobs."
-                return@launch
+                return@launchBusy
             }
-            _busyMessage.value = "Estimating hidden SEEK salary..."
+            _busyMessage.value = "Estimating hidden SEEK salary…"
             try {
                 val cfg = _config.value
                 val client = SeekClient(cfg.requestDelayMs)
@@ -590,6 +615,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     "Could not isolate hidden salary band."
                 }
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 _toastMessage.value = "Salary probe failed: ${e.message}"
             } finally {
                 _busyMessage.value = null
@@ -598,9 +624,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun analyzeFit(jobId: Long) {
-        viewModelScope.launch {
-            val rec = onDb { getJob(jobId) } ?: return@launch
-            _busyMessage.value = "Running AI Fit Analysis..."
+        launchBusy {
+            val rec = onDb { getJob(jobId) } ?: return@launchBusy
+            _busyMessage.value = "Running AI Fit Analysis…"
             try {
                 val provider = LlmProviderRegistry.create(_config.value.llm, configRepo)
                 val fit = TailorService.analyzeFit(provider, _profile.value, rec)
@@ -608,6 +634,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 refreshJobs()
                 _toastMessage.value = "Fit: ${fit.fitScore}/100 (${fit.verdict})"
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 _toastMessage.value = "Fit analysis failed: ${e.message}"
             } finally {
                 _busyMessage.value = null
@@ -698,6 +725,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             refreshJobs()
             _toastMessage.value = "Tailored PDFs saved to Downloads/JobScout: ${rec.title}"
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             if (savedPayload) {
                 refreshJobs()
                 _toastMessage.value = "Tailored text saved! PDF render interrupted (${e.message}) — tap 'Build PDFs (No AI Call)'."
@@ -708,14 +736,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun renderPdfsFromSavedPackage(jobId: Long) {
-        viewModelScope.launch {
-            val rec = onDb { getJob(jobId) } ?: return@launch
+        launchBusy {
+            val rec = onDb { getJob(jobId) } ?: return@launchBusy
             val payload = rec.tailoredPackage
             if (payload == null) {
                 _toastMessage.value = "No saved tailored text found for this job."
-                return@launch
+                return@launchBusy
             }
-            _busyMessage.value = "Building A4 CV & Cover Letter PDFs from saved text..."
+            _busyMessage.value = "Building A4 CV & Cover Letter PDFs from saved text…"
             try {
                 renderPdfsForTailoredPayload(
                     rec = rec,
@@ -725,6 +753,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 refreshJobs()
                 _toastMessage.value = "Built PDFs to Downloads/JobScout (no AI call used)"
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 _toastMessage.value = "PDF render failed: ${e.message}"
             } finally {
                 _busyMessage.value = null
@@ -886,13 +915,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun rescoreInBackground(cfg: ScannerConfig, doneMessage: (Int) -> String) {
-        viewModelScope.launch {
-            _busyMessage.value = "Re-scoring jobs..."
+        launchBusy {
+            _busyMessage.value = "Re-scoring jobs…"
             try {
                 val count = onDb { rescoreAll(cfg) }
                 refreshJobs()
                 _toastMessage.value = doneMessage(count)
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 _toastMessage.value = "Re-score failed: ${e.message}"
             } finally {
                 _busyMessage.value = null
@@ -906,8 +936,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun auditProfileWithAi() {
-        viewModelScope.launch {
-            _busyMessage.value = "Checking profile with AI..."
+        launchBusy {
+            _busyMessage.value = "Checking profile with AI…"
             try {
                 val provider = LlmProviderRegistry.create(_config.value.llm, configRepo)
                 val recent = onDb { listJobs(limit = 15) }
@@ -915,6 +945,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _profileAudit.value = suggestions
                 _toastMessage.value = "AI profile suggestions ready!"
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 _toastMessage.value = "Profile check failed: ${e.message}"
             } finally {
                 _busyMessage.value = null
@@ -923,8 +954,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun syncWithDesktop(rawUrl: String, overwriteDesktopProfile: Boolean = true) {
-        viewModelScope.launch {
-            _busyMessage.value = "Syncing with Desktop & checking live job availability..."
+        launchBusy {
+            _busyMessage.value = "Syncing with Desktop & checking live job availability…"
             try {
                 val normalized = SyncClient.normalizeBaseUrl(rawUrl)
                 configRepo.setDesktopSyncUrl(normalized)
@@ -967,6 +998,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _lastSyncSummary.value = msg
                 _toastMessage.value = msg
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 val err = "Wi-Fi Sync failed: ${e.message}"
                 _lastSyncSummary.value = err
                 _toastMessage.value = err
@@ -977,8 +1009,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun pullProfileFromDesktop(rawUrl: String) {
-        viewModelScope.launch {
-            _busyMessage.value = "Pulling Profile & Pipeline from Desktop..."
+        launchBusy {
+            _busyMessage.value = "Pulling Profile & Pipeline from Desktop…"
             try {
                 val normalized = SyncClient.normalizeBaseUrl(rawUrl)
                 configRepo.setDesktopSyncUrl(normalized)
@@ -1009,6 +1041,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _lastSyncSummary.value = msg
                 _toastMessage.value = msg
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 val err = "Pull failed: ${e.message}"
                 _lastSyncSummary.value = err
                 _toastMessage.value = err

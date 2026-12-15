@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Person
@@ -26,6 +27,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.jobscout.android.ui.AddJobRequest
+import com.jobscout.android.ui.BusyBanner
 import com.jobscout.android.ui.JobDetailScreen
 import com.jobscout.android.ui.JobsScreen
 import com.jobscout.android.ui.MainViewModel
@@ -227,28 +230,28 @@ private fun JobScoutApp(vm: MainViewModel) {
                             onSearchChange = { vm.setSearchText(it) },
                             onStatusFilterChange = { vm.setStatusFilter(it) },
                             onRunScan = { vm.runScan() },
-                            onImportUrl = { url, probeSalary, andTailor, extraAngle ->
-                                vm.importJobUrl(
-                                    rawUrl = url,
-                                    probeSalary = probeSalary,
-                                    andTailor = andTailor,
-                                    extraAngle = extraAngle
-                                )
-                            },
-                            onImportPastedJob = { jd, title, company, loc, wt, sal, url, qs, useAi, andTailor, extraAngle ->
-                                vm.importPastedJob(
-                                    descriptionText = jd,
-                                    title = title,
-                                    company = company,
-                                    location = loc,
-                                    workType = wt,
-                                    salaryLabel = sal,
-                                    url = url,
-                                    screeningQuestionsRaw = qs,
-                                    useAiExtract = useAi,
-                                    andTailor = andTailor,
-                                    extraAngle = extraAngle
-                                )
+                            onAddJob = { request ->
+                                when (request) {
+                                    is AddJobRequest.SeekLink -> vm.importJobUrl(
+                                        rawUrl = request.reference,
+                                        probeSalary = request.estimateSalary,
+                                        andTailor = request.andTailor,
+                                        extraAngle = request.tailoringHint
+                                    )
+                                    is AddJobRequest.PastedAd -> vm.importPastedJob(
+                                        descriptionText = request.text,
+                                        title = request.title,
+                                        company = request.company,
+                                        location = request.location,
+                                        workType = request.workType,
+                                        salaryLabel = request.salary,
+                                        url = request.url,
+                                        screeningQuestionsRaw = request.screeningQuestions,
+                                        useAiExtract = request.useAi,
+                                        andTailor = request.andTailor,
+                                        extraAngle = request.tailoringHint
+                                    )
+                                }
                             },
                             onSelectJob = { vm.selectJob(it) },
                             onSwipeStatus = { job, status -> vm.swipeStatusChange(job, status) },
@@ -285,24 +288,16 @@ private fun JobScoutApp(vm: MainViewModel) {
             }
         }
 
-        if (busyMessage != null) {
-            Surface(
-                color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.45f),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Card {
-                        Column(
-                            modifier = Modifier.padding(24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            CircularProgressIndicator()
-                            Spacer(Modifier.height(12.dp))
-                            Text(busyMessage ?: "", style = MaterialTheme.typography.bodyMedium)
-                        }
-                    }
-                }
-            }
+        busyMessage?.let { message ->
+            // Floats over the screen without blocking it, so the app stays usable.
+            BusyBanner(
+                message = message,
+                onCancel = { vm.cancelBusyWork() },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = 8.dp, start = 16.dp, end = 16.dp)
+            )
         }
     }
 }

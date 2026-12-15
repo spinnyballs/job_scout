@@ -11,13 +11,12 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AddLink
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.DoneAll
-import androidx.compose.material.icons.filled.PostAdd
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
@@ -54,20 +53,7 @@ fun JobsScreen(
     onSearchChange: (String) -> Unit,
     onStatusFilterChange: (String?) -> Unit,
     onRunScan: () -> Unit,
-    onImportUrl: (url: String, probeSalary: Boolean, andTailor: Boolean, extraAngle: String) -> Unit,
-    onImportPastedJob: (
-        descriptionText: String,
-        title: String,
-        company: String,
-        location: String,
-        workType: String,
-        salaryLabel: String,
-        url: String,
-        screeningQuestionsRaw: String,
-        useAiExtract: Boolean,
-        andTailor: Boolean,
-        extraAngle: String
-    ) -> Unit,
+    onAddJob: (AddJobRequest) -> Unit,
     onSelectJob: (JobRecord) -> Unit,
     onSwipeStatus: (JobRecord, JobStatus) -> Unit,
     onEnqueueTailor: (Long) -> Unit,
@@ -76,58 +62,24 @@ fun JobsScreen(
     // leaving composition (opening a job's detail page, switching tabs).
     listState: LazyListState = rememberLazyListState()
 ) {
-    var showImportDialog by rememberSaveable { mutableStateOf(false) }
-    var importModeTab by rememberSaveable { mutableIntStateOf(0) } // 0 = SEEK Link, 1 = Paste JD
-    var urlText by rememberSaveable { mutableStateOf("") }
-    var seekProbeSalary by rememberSaveable { mutableStateOf(true) }
-    var pasteJdText by rememberSaveable { mutableStateOf("") }
-    var pasteTitle by rememberSaveable { mutableStateOf("") }
-    var pasteCompany by rememberSaveable { mutableStateOf("") }
-    var pasteLocation by rememberSaveable { mutableStateOf("") }
-    var pasteSalary by rememberSaveable { mutableStateOf("") }
-    var pasteWorkType by rememberSaveable { mutableStateOf("") }
-    var pasteUrl by rememberSaveable { mutableStateOf("") }
-    var pasteQuestions by rememberSaveable { mutableStateOf("") }
-    var pasteUseAi by rememberSaveable { mutableStateOf(true) }
-    var importExtraAngle by rememberSaveable { mutableStateOf("") }
-    var showMorePasteFields by rememberSaveable { mutableStateOf(false) }
+    var showAddSheet by rememberSaveable { mutableStateOf(false) }
+    var addSheetText by rememberSaveable { mutableStateOf("") }
+    var addSheetUrl by rememberSaveable { mutableStateOf("") }
     var pendingResetJob by remember { mutableStateOf<JobRecord?>(null) }
 
     LaunchedEffect(pendingPastePrefill) {
         pendingPastePrefill?.let { prefill ->
-            importModeTab = 1
-            pasteJdText = prefill.jdText
-            pasteUrl = prefill.url
-            pasteTitle = ""
-            pasteCompany = ""
-            pasteLocation = ""
-            pasteSalary = ""
-            pasteWorkType = ""
-            pasteQuestions = ""
-            importExtraAngle = ""
-            showMorePasteFields = prefill.url.isNotBlank()
-            showImportDialog = true
+            addSheetText = prefill.jdText
+            addSheetUrl = prefill.url
+            showAddSheet = true
             onConsumePastePrefill()
         }
     }
 
-    fun openImportModal(mode: Int) {
-        importModeTab = mode
-        if (mode == 0) {
-            urlText = ""
-        } else {
-            pasteJdText = ""
-            pasteTitle = ""
-            pasteCompany = ""
-            pasteLocation = ""
-            pasteSalary = ""
-            pasteWorkType = ""
-            pasteUrl = ""
-            pasteQuestions = ""
-            showMorePasteFields = false
-        }
-        importExtraAngle = ""
-        showImportDialog = true
+    fun openAddSheet() {
+        addSheetText = ""
+        addSheetUrl = ""
+        showAddSheet = true
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -143,15 +95,17 @@ fun JobsScreen(
                 value = searchText,
                 onValueChange = onSearchChange,
                 modifier = Modifier.weight(1f),
-                placeholder = { Text("Search...") },
+                placeholder = { Text("Search") },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                 singleLine = true
             )
-            FilledTonalIconButton(onClick = { openImportModal(0) }) {
-                Icon(Icons.Default.AddLink, contentDescription = "Import SEEK URL")
-            }
-            FilledTonalIconButton(onClick = { openImportModal(1) }) {
-                Icon(Icons.Default.PostAdd, contentDescription = "Paste JD (Other Sites)")
+            FilledTonalButton(
+                onClick = { openAddSheet() },
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+            ) {
+                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Add")
             }
             Button(
                 onClick = onRunScan,
@@ -220,7 +174,7 @@ fun JobsScreen(
                     Text("No jobs in this view", style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "Tap Scan to fetch SEEK NZ roles, the link icon for a SEEK URL, or the paste icon for LinkedIn / Indeed / company JDs.",
+                        "Tap Scan to fetch new SEEK roles, or Add to bring in a SEEK link or a job ad from any other site.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -248,196 +202,14 @@ fun JobsScreen(
         }
     }
 
-    if (showImportDialog) {
-        val canSubmit = if (importModeTab == 0) urlText.isNotBlank() else pasteJdText.trim().length >= 20
-
-        fun submitImport(andTailor: Boolean) {
-            if (!canSubmit) return
-            if (importModeTab == 0) {
-                onImportUrl(urlText, seekProbeSalary, andTailor, importExtraAngle)
-            } else {
-                onImportPastedJob(
-                    pasteJdText,
-                    pasteTitle,
-                    pasteCompany,
-                    pasteLocation,
-                    pasteWorkType,
-                    pasteSalary,
-                    pasteUrl,
-                    pasteQuestions,
-                    pasteUseAi,
-                    andTailor,
-                    importExtraAngle
-                )
-            }
-            showImportDialog = false
-        }
-
-        AlertDialog(
-            onDismissRequest = { showImportDialog = false },
-            title = { Text("Add Job to Job Scout") },
-            text = {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 460.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    TabRow(selectedTabIndex = importModeTab) {
-                        Tab(
-                            selected = importModeTab == 0,
-                            onClick = { importModeTab = 0 },
-                            text = { Text("SEEK Link") }
-                        )
-                        Tab(
-                            selected = importModeTab == 1,
-                            onClick = { importModeTab = 1 },
-                            text = { Text("Paste JD (Other)") }
-                        )
-                    }
-
-                    if (importModeTab == 0) {
-                        Text(
-                            "Paste any SEEK NZ/AU job URL or numeric ID (or Share directly from SEEK/Chrome).",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        OutlinedTextField(
-                            value = urlText,
-                            onValueChange = { urlText = it },
-                            label = { Text("SEEK Job URL or ID") },
-                            placeholder = { Text("https://www.seek.co.nz/job/...") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.clickable { seekProbeSalary = !seekProbeSalary }
-                        ) {
-                            Checkbox(checked = seekProbeSalary, onCheckedChange = { seekProbeSalary = it })
-                            Text("Estimate hidden SEEK salary band", style = MaterialTheme.typography.bodySmall)
-                        }
-                    } else {
-                        Text(
-                            "Paste any JD from LinkedIn, Indeed, Trade Me, or company sites. Blank Title/Company/Location/Salary will be auto-extracted.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        OutlinedTextField(
-                            value = pasteJdText,
-                            onValueChange = { pasteJdText = it },
-                            label = { Text("Job Description *") },
-                            placeholder = { Text("Paste the full job ad / description here...") },
-                            minLines = 4,
-                            maxLines = 8,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(
-                                value = pasteTitle,
-                                onValueChange = { pasteTitle = it },
-                                label = { Text("Title (opt.)") },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f)
-                            )
-                            OutlinedTextField(
-                                value = pasteCompany,
-                                onValueChange = { pasteCompany = it },
-                                label = { Text("Company (opt.)") },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                        TextButton(
-                            onClick = { showMorePasteFields = !showMorePasteFields },
-                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
-                        ) {
-                            Text(
-                                if (showMorePasteFields) "Hide optional fields ▲"
-                                else "Location, Salary, URL & Questions ▼"
-                            )
-                        }
-                        if (showMorePasteFields) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedTextField(
-                                    value = pasteLocation,
-                                    onValueChange = { pasteLocation = it },
-                                    label = { Text("Location") },
-                                    placeholder = { Text("Auckland") },
-                                    singleLine = true,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                OutlinedTextField(
-                                    value = pasteSalary,
-                                    onValueChange = { pasteSalary = it },
-                                    label = { Text("Salary") },
-                                    placeholder = { Text("$90k-$110k") },
-                                    singleLine = true,
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                            OutlinedTextField(
-                                value = pasteWorkType,
-                                onValueChange = { pasteWorkType = it },
-                                label = { Text("Work Type (opt.)") },
-                                placeholder = { Text("Full time") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            OutlinedTextField(
-                                value = pasteUrl,
-                                onValueChange = { pasteUrl = it },
-                                label = { Text("Posting URL (opt.)") },
-                                placeholder = { Text("https://www.linkedin.com/jobs/...") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            OutlinedTextField(
-                                value = pasteQuestions,
-                                onValueChange = { pasteQuestions = it },
-                                label = { Text("Screening Questions (one/line)") },
-                                minLines = 2,
-                                maxLines = 4,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.clickable { pasteUseAi = !pasteUseAi }
-                        ) {
-                            Checkbox(checked = pasteUseAi, onCheckedChange = { pasteUseAi = it })
-                            Text(
-                                "Auto-extract missing fields with AI (parser fallback)",
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        }
-                    }
-
-                    OutlinedTextField(
-                        value = importExtraAngle,
-                        onValueChange = { importExtraAngle = it },
-                        label = { Text("Tailoring Positioning Hint (opt.)") },
-                        placeholder = { Text("e.g., Emphasize PCB bring-up & embedded C") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            },
-            confirmButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedButton(
-                        onClick = { submitImport(false) },
-                        enabled = canSubmit
-                    ) { Text("Import") }
-                    Button(
-                        onClick = { submitImport(true) },
-                        enabled = canSubmit
-                    ) { Text("Import & Tailor") }
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showImportDialog = false }) { Text("Cancel") }
+    if (showAddSheet) {
+        AddJobSheet(
+            initialText = addSheetText,
+            initialUrl = addSheetUrl,
+            onDismiss = { showAddSheet = false },
+            onSubmit = { request ->
+                showAddSheet = false
+                onAddJob(request)
             }
         )
     }
