@@ -80,6 +80,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _jobs = MutableStateFlow<List<JobRecord>>(emptyList())
     val jobs: StateFlow<List<JobRecord>> = _jobs.asStateFlow()
 
+    /** New jobs to triage, plus ones hidden by the filters (shown folded away). */
+    private val _inboxJobs = MutableStateFlow<List<JobRecord>>(emptyList())
+    val inboxJobs: StateFlow<List<JobRecord>> = _inboxJobs.asStateFlow()
+
+    /** Every job you've acted on: shortlisted through to closed or skipped. */
+    private val _pipelineJobs = MutableStateFlow<List<JobRecord>>(emptyList())
+    val pipelineJobs: StateFlow<List<JobRecord>> = _pipelineJobs.asStateFlow()
+
     private val _selectedJob = MutableStateFlow<JobRecord?>(null)
     val selectedJob: StateFlow<JobRecord?> = _selectedJob.asStateFlow()
 
@@ -283,7 +291,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 jobsRefreshTick
             ) { search, filter, _ -> search to filter }
                 .collectLatest { (search, filter) ->
-                    _jobs.value = onDb { listJobSummaries(search = search, statusFilter = filter) }
+                    val (inbox, pipeline, filtered) = onDb {
+                        Triple(
+                            listJobSummaries(search = search, statusFilter = INBOX_STATUSES),
+                            listJobSummaries(search = search, statusFilter = PIPELINE_STATUSES, limit = 500),
+                            if (filter != null) listJobSummaries(search = search, statusFilter = filter) else null
+                        )
+                    }
+                    _inboxJobs.value = inbox
+                    _pipelineJobs.value = pipeline
+                    _jobs.value = filtered ?: (inbox + pipeline)
                 }
         }
     }
@@ -1226,6 +1243,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun deleteQaEntry(entry: QABankEntry) {
+        val id = entry.id ?: return
+        viewModelScope.launch {
+            onDb { deleteQaEntry(id) }
+            refreshQa()
+            offerUndo("Deleted answer \"${entry.canonicalKey}\"") {
+                viewModelScope.launch {
+                    onDb { upsertQaEntry(entry.copy(id = null)) }
+                    refreshQa()
+                }
+            }
+        }
+    }
+
+    /** Stops a running scan. Jobs it already saved stay. */
+    fun stopScan() {
+        workManager.cancelUniqueWork(ScanWorker.UNIQUE_NAME)
+    }
+
     fun saveQaEntry(entry: QABankEntry) {
         viewModelScope.launch {
             onDb { upsertQaEntry(entry) }
@@ -1262,6 +1298,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     private companion object {
+        const val INBOX_STATUSES = "discovered,blocked"
+        const val PIPELINE_STATUSES = "shortlisted,tailored,applied,interview,no_reply,rejected,skipped"
+
         /** Wait this long after the last keystroke before querying the jobs list. */
         const val SEARCH_DEBOUNCE_MS = 250L
 
