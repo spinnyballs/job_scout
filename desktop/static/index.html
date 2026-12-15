@@ -427,16 +427,16 @@
     <div class="modal" style="max-width:560px;">
       <div class="modal-header">
         <h2>Phone Wi-Fi Sync</h2>
-        <button class="btn-icon" onclick="closeModal('sync-modal')">&times;</button>
+        <button class="btn-icon" onclick="stopSyncPolling();closeModal('sync-modal')">&times;</button>
       </div>
       <div class="modal-body">
         <p class="help-text">
-          Make sure your phone and PC are on the same Wi-Fi network. Enter one of the URLs below in the <strong>Job Scout Android app</strong> (Settings &rarr; Desktop Wi-Fi Sync) and tap <strong>Sync Now</strong>.
+          Make sure your phone and PC are on the same Wi-Fi network. In the <strong>Job Scout Android app</strong> (Settings &rarr; Desktop Wi-Fi Sync), enter one of the URLs below. The first time, also enter the pairing code from <strong>Pair a phone</strong>, then tap <strong>Sync Now</strong>.
         </p>
         <div id="sync-info-body" class="ai-provider-card">Loading network info...</div>
       </div>
       <div class="modal-footer">
-        <button class="btn btn-secondary" onclick="loadJobs();loadStats();closeModal('sync-modal')">Refresh &amp; Close</button>
+        <button class="btn btn-secondary" onclick="stopSyncPolling();loadJobs();loadStats();closeModal('sync-modal')">Refresh &amp; Close</button>
       </div>
     </div>
   </div>
@@ -530,6 +530,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=11"></script>
+  <script src="/static/app.js?v=12"></script>
 </body>
 </html>

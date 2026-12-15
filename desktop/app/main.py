@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -27,6 +27,7 @@ from .models import (
     QABankEntry,
     ScannerConfig,
 )
+from .phone_sync import PairingError, PhoneSyncAuth, is_loopback_host
 from .profile import ProfileManager, SecretsManager
 from .scanner import ScannerOrchestrator
 from .sources import list_adapters
@@ -53,6 +54,11 @@ secrets_mgr = SecretsManager()
 tailor_svc = ApplicationTailorService()
 copilot = ApplyCopilotManager()
 orchestrator = ScannerOrchestrator(store=store, config_mgr=config_mgr)
+phone_sync = PhoneSyncAuth()
+
+# Endpoints a phone on the LAN may call. Everything else (dashboard, profile, API keys,
+# artifacts, copilot) answers only to this machine, even when the server listens on the LAN.
+LAN_ALLOWED_PATHS = frozenset({"/api/sync/pair", "/api/sync/phone"})
 
 
 async def _safe_open_dashboard(url: str) -> None:
@@ -72,6 +78,17 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="Job Scout — Scan, Tailor & Triage", version="0.3.0", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def restrict_lan_access(request: Request, call_next):
+    client_host = request.client.host if request.client else None
+    if not is_loopback_host(client_host) and request.url.path not in LAN_ALLOWED_PATHS:
+        return JSONResponse(
+            status_code=403,
+            content={"detail": "Only Phone Sync is reachable from other devices. Open the dashboard on this computer."},
+        )
+    return await call_next(request)
 
 
 @app.middleware("http")
@@ -734,12 +751,22 @@ def _detect_lan_ips() -> list[str]:
     return ips
 
 
+def _bind_host() -> str | None:
+    return os.environ.get("JOB_SCOUT_BIND_HOST") or None
+
+
 @app.get("/api/sync/info")
 async def api_sync_info(request: Request) -> dict[str, Any]:
     port = request.url.port or 8765
     ips = _detect_lan_ips()
     stats = store.get_stats()
+    bind_host = _bind_host()
     return {
+        "enabled": phone_sync.enabled,
+        # None when the server wasn't started through cli.py and we can't tell.
+        "listening_on_lan": None if bind_host is None else not is_loopback_host(bind_host),
+        "devices": phone_sync.list_devices(),
+        "pairing": phone_sync.pairing_status(),
         "lan_ips": ips,
         "sync_urls": [f"http://{ip}:{port}" for ip in ips],
         "port": port,
@@ -749,8 +776,70 @@ async def api_sync_info(request: Request) -> dict[str, Any]:
     }
 
 
+class SyncEnableRequest(BaseModel):
+    enabled: bool
+
+
+class PhonePairRequest(BaseModel):
+    code: str
+    device_name: str = ""
+
+
+@app.post("/api/sync/enable")
+async def api_sync_enable(req: SyncEnableRequest) -> dict[str, Any]:
+    phone_sync.set_enabled(req.enabled)
+    return {"ok": True, "enabled": phone_sync.enabled}
+
+
+@app.post("/api/sync/pairing/start")
+async def api_sync_pairing_start() -> dict[str, Any]:
+    try:
+        return phone_sync.start_pairing()
+    except PairingError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+
+
+@app.post("/api/sync/pairing/cancel")
+async def api_sync_pairing_cancel() -> dict[str, Any]:
+    phone_sync.cancel_pairing()
+    return {"ok": True}
+
+
+@app.delete("/api/sync/devices/{device_id}")
+async def api_sync_revoke_device(device_id: str) -> dict[str, Any]:
+    if not phone_sync.revoke_device(device_id):
+        raise HTTPException(status_code=404, detail="Device not found")
+    return {"ok": True, "devices": phone_sync.list_devices()}
+
+
+@app.post("/api/sync/pair")
+async def api_sync_pair(req: PhonePairRequest) -> dict[str, Any]:
+    if not phone_sync.enabled:
+        raise HTTPException(status_code=403, detail="Phone sync is turned off on Desktop.")
+    try:
+        return {"ok": True, **phone_sync.complete_pairing(req.code, req.device_name)}
+    except PairingError as e:
+        raise HTTPException(status_code=401, detail=str(e))
+
+
+def _require_phone_token(request: Request) -> dict[str, Any]:
+    if not phone_sync.enabled:
+        raise HTTPException(status_code=403, detail="Phone sync is turned off on Desktop.")
+    auth = request.headers.get("authorization", "")
+    scheme, _, token = auth.partition(" ")
+    device = phone_sync.verify_token(token.strip()) if scheme.lower() == "bearer" else None
+    if device is None:
+        raise HTTPException(
+            status_code=401,
+            detail="This phone isn't paired. On Desktop open Phone Sync, choose Pair a phone, and enter the code.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return device
+
+
 @app.post("/api/sync/phone")
-async def api_sync_phone(req: PhoneSyncRequest) -> dict[str, Any]:
+async def api_sync_phone(req: PhoneSyncRequest, request: Request) -> dict[str, Any]:
+    _require_phone_token(request)
     if req.profile is not None and req.overwrite_profile:
         profile_mgr.save(req.profile)
     # 1. Merge incoming phone jobs & resolve status priority first so new phone jobs are also checked for availability

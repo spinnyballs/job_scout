@@ -43,6 +43,9 @@ data class DesktopSyncResult(
     val serverProfile: CandidateProfile?
 )
 
+/** Desktop refused the request because this phone isn't paired (or its pairing was removed). */
+class DesktopNotPairedException(message: String) : Exception(message)
+
 object SyncClient {
 
     private val json = Json {
@@ -63,6 +66,40 @@ object SyncClient {
             trimmed
         } else {
             "http://$trimmed"
+        }
+    }
+
+    private fun errorDetail(code: Int, text: String): String =
+        runCatching {
+            json.parseToJsonElement(text).jsonObject["detail"]?.jsonPrimitive?.contentOrNull
+        }.getOrNull() ?: "HTTP $code"
+
+    /**
+     * Swap the 6-digit code shown on Desktop (Phone Sync > Pair a phone) for a device token.
+     * The code works once; the returned token goes on every later sync request.
+     */
+    suspend fun pairWithDesktop(
+        rawUrl: String,
+        pairingCode: String,
+        deviceName: String
+    ): String = withContext(Dispatchers.IO) {
+        val baseUrl = normalizeBaseUrl(rawUrl)
+        val payload = buildJsonObject {
+            put("code", pairingCode.trim())
+            put("device_name", deviceName)
+        }
+        val req = Request.Builder()
+            .url("$baseUrl/api/sync/pair")
+            .post(payload.toString().toRequestBody("application/json".toMediaType()))
+            .build()
+        client.newCall(req).execute().use { resp ->
+            val text = resp.body?.string() ?: "{}"
+            if (!resp.isSuccessful) {
+                throw IllegalStateException("Pairing failed: ${errorDetail(resp.code, text)}")
+            }
+            json.parseToJsonElement(text).jsonObject["token"]?.jsonPrimitive?.contentOrNull
+                ?.takeIf { it.isNotBlank() }
+                ?: throw IllegalStateException("Pairing failed: Desktop sent no token")
         }
     }
 
@@ -185,6 +222,7 @@ object SyncClient {
 
     suspend fun syncWithDesktop(
         rawUrl: String,
+        token: String,
         profile: CandidateProfile?,
         overwriteProfile: Boolean,
         jobs: List<JobRecord>
@@ -249,13 +287,17 @@ object SyncClient {
 
         val req = Request.Builder()
             .url("$baseUrl/api/sync/phone")
+            .header("Authorization", "Bearer $token")
             .post(payload.toString().toRequestBody("application/json".toMediaType()))
             .build()
 
         val bodyStr = client.newCall(req).execute().use { resp ->
             val text = resp.body?.string() ?: "{}"
+            if (resp.code == 401) {
+                throw DesktopNotPairedException(errorDetail(resp.code, text))
+            }
             if (!resp.isSuccessful) {
-                throw IllegalStateException("Desktop Sync HTTP ${resp.code}: $text")
+                throw IllegalStateException("Desktop Sync HTTP ${resp.code}: ${errorDetail(resp.code, text)}")
             }
             text
         }
