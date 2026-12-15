@@ -11,6 +11,7 @@ from threading import Timer
 import uvicorn
 
 from app.config import ConfigManager
+from app.phone_sync import is_loopback_host, read_sync_enabled
 from app.scanner import ScannerOrchestrator
 from app.storage import JobStore
 
@@ -48,7 +49,11 @@ def main() -> None:
     sub = parser.add_subparsers(dest="cmd")
 
     serve_p = sub.add_parser("serve", help="Start the local web dashboard")
-    serve_p.add_argument("--host", default="0.0.0.0")
+    serve_p.add_argument(
+        "--host",
+        default=None,
+        help="Bind address. Default: 127.0.0.1, or 0.0.0.0 when Phone Sync is turned on in the dashboard.",
+    )
     serve_p.add_argument("--port", type=int, default=8765)
     serve_p.add_argument("--open", action="store_true", help="Open dashboard directly inside the copilot browser")
     serve_p.add_argument("--system-browser", action="store_true", help="Open in default OS browser instead of unified copilot browser")
@@ -63,9 +68,10 @@ def main() -> None:
     if cmd == "scan":
         asyncio.run(_run_cli_scan(args.source, args.probes))
     else:
-        host = getattr(args, "host", "0.0.0.0")
+        sync_enabled = read_sync_enabled()
+        host = getattr(args, "host", None) or ("0.0.0.0" if sync_enabled else "127.0.0.1")
         port = getattr(args, "port", 8765)
-        check_host = "127.0.0.1" if host == "0.0.0.0" else host
+        check_host = "127.0.0.1" if host in ("0.0.0.0", "::") else host
         url = f"http://{check_host}:{port}"
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
             sock.settimeout(0.5)
@@ -83,7 +89,11 @@ def main() -> None:
             else:
                 os.environ["JOB_SCOUT_OPEN_COPILOT_BROWSER"] = "1"
                 os.environ["JOB_SCOUT_URL"] = url
-        print(f"Dashboard running at {url} (listening on {host}:{port} for Phone Wi-Fi Sync)")
+        os.environ["JOB_SCOUT_BIND_HOST"] = host
+        if not is_loopback_host(host):
+            print(f"Dashboard running at {url} (listening on {host}:{port}; paired phones can sync over Wi-Fi)")
+        else:
+            print(f"Dashboard running at {url} (this computer only; turn on Phone Sync in the dashboard to sync over Wi-Fi)")
         uvicorn.run("app.main:app", host=host, port=port, reload=False)
 
 

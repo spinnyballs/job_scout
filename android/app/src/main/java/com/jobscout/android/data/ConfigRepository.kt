@@ -22,22 +22,26 @@ class ConfigRepository(private val context: Context) {
     private val configFile = File(context.filesDir, "scanner_config.json")
     private val profileFile = File(context.filesDir, "candidate_profile.json")
 
-    private val secretsPrefs: SharedPreferences by lazy {
+    private fun openEncryptedPrefs(name: String): SharedPreferences =
         try {
             val masterKey = MasterKey.Builder(context)
                 .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
                 .build()
             EncryptedSharedPreferences.create(
                 context,
-                "job_scout_secrets",
+                name,
                 masterKey,
                 EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
                 EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
             )
         } catch (_: Exception) {
-            context.getSharedPreferences("job_scout_secrets_fallback", Context.MODE_PRIVATE)
+            context.getSharedPreferences("${name}_fallback", Context.MODE_PRIVATE)
         }
-    }
+
+    private val secretsPrefs: SharedPreferences by lazy { openEncryptedPrefs("job_scout_secrets") }
+
+    // Kept apart from secretsPrefs so the desktop token never shows up in the API key list.
+    private val syncSecretsPrefs: SharedPreferences by lazy { openEncryptedPrefs("job_scout_sync_secrets") }
 
     fun loadConfig(): ScannerConfig {
         if (!configFile.exists()) {
@@ -102,6 +106,19 @@ class ConfigRepository(private val context: Context) {
 
     fun setDesktopSyncUrl(url: String) {
         appPrefs.edit().putString("desktop_sync_url", url.trim().trimEnd('/')).apply()
+    }
+
+    // --- Desktop pairing token (issued by Desktop's /api/sync/pair) ---
+
+    fun getDesktopSyncToken(): String =
+        syncSecretsPrefs.getString("desktop_sync_token", "")?.trim() ?: ""
+
+    fun setDesktopSyncToken(token: String) {
+        syncSecretsPrefs.edit().putString("desktop_sync_token", token.trim()).apply()
+    }
+
+    fun clearDesktopSyncToken() {
+        syncSecretsPrefs.edit().remove("desktop_sync_token").apply()
     }
 
     fun maskKey(value: String): String =

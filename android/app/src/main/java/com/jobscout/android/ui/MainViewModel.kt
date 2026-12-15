@@ -24,6 +24,7 @@ import com.jobscout.android.model.ScanProgress
 import com.jobscout.android.model.ScoreBreakdown
 import com.jobscout.android.model.ScannerConfig
 import com.jobscout.android.model.SearchQueryConfig
+import com.jobscout.android.network.DesktopNotPairedException
 import com.jobscout.android.network.LlmProviderRegistry
 import com.jobscout.android.network.SeekClient
 import com.jobscout.android.network.SyncClient
@@ -102,6 +103,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _lastSyncSummary = MutableStateFlow<String?>(null)
     val lastSyncSummary: StateFlow<String?> = _lastSyncSummary.asStateFlow()
+
+    private val _desktopPaired = MutableStateFlow(configRepo.getDesktopSyncToken().isNotBlank())
+    val desktopPaired: StateFlow<Boolean> = _desktopPaired.asStateFlow()
 
     private val _tailorQueue = MutableStateFlow<Set<Long>>(emptySet())
     val tailorQueue: StateFlow<Set<Long>> = _tailorQueue.asStateFlow()
@@ -921,17 +925,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun syncWithDesktop(rawUrl: String, overwriteDesktopProfile: Boolean = true) {
+    /**
+     * Returns the token to send to Desktop. If the user typed a pairing code, swap it for a
+     * fresh token first (this also re-pairs a phone whose old pairing was removed on Desktop).
+     */
+    private suspend fun desktopTokenFor(normalizedUrl: String, pairingCode: String): String {
+        val code = pairingCode.filter { it.isDigit() }
+        if (code.isNotEmpty()) {
+            val previousBusy = _busyMessage.value
+            _busyMessage.value = "Pairing with Desktop..."
+            val deviceName = listOf(android.os.Build.MANUFACTURER, android.os.Build.MODEL)
+                .filter { !it.isNullOrBlank() }
+                .joinToString(" ")
+            val token = SyncClient.pairWithDesktop(normalizedUrl, code, deviceName)
+            configRepo.setDesktopSyncToken(token)
+            _desktopPaired.value = true
+            _busyMessage.value = previousBusy
+            return token
+        }
+        return configRepo.getDesktopSyncToken().ifBlank {
+            throw DesktopNotPairedException(
+                "Not paired yet. On Desktop open Phone Sync, choose Pair a phone, and enter the code here."
+            )
+        }
+    }
+
+    private fun forgetDesktopPairing() {
+        configRepo.clearDesktopSyncToken()
+        _desktopPaired.value = false
+    }
+
+    fun syncWithDesktop(rawUrl: String, pairingCode: String = "", overwriteDesktopProfile: Boolean = true) {
         viewModelScope.launch {
             _busyMessage.value = "Syncing with Desktop & checking live job availability..."
             try {
                 val normalized = SyncClient.normalizeBaseUrl(rawUrl)
                 configRepo.setDesktopSyncUrl(normalized)
                 _desktopSyncUrl.value = normalized
+                val token = desktopTokenFor(normalized, pairingCode)
 
                 val jobsToSync = onDb { listJobsForSync() }
                 val res = SyncClient.syncWithDesktop(
                     rawUrl = normalized,
+                    token = token,
                     profile = _profile.value,
                     overwriteProfile = overwriteDesktopProfile,
                     jobs = jobsToSync
@@ -965,6 +1001,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 _lastSyncSummary.value = msg
                 _toastMessage.value = msg
+            } catch (e: DesktopNotPairedException) {
+                forgetDesktopPairing()
+                val err = "Wi-Fi Sync failed: ${e.message}"
+                _lastSyncSummary.value = err
+                _toastMessage.value = err
             } catch (e: Exception) {
                 val err = "Wi-Fi Sync failed: ${e.message}"
                 _lastSyncSummary.value = err
@@ -975,16 +1016,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun pullProfileFromDesktop(rawUrl: String) {
+    fun pullProfileFromDesktop(rawUrl: String, pairingCode: String = "") {
         viewModelScope.launch {
             _busyMessage.value = "Pulling Profile & Pipeline from Desktop..."
             try {
                 val normalized = SyncClient.normalizeBaseUrl(rawUrl)
                 configRepo.setDesktopSyncUrl(normalized)
                 _desktopSyncUrl.value = normalized
+                val token = desktopTokenFor(normalized, pairingCode)
 
                 val res = SyncClient.syncWithDesktop(
                     rawUrl = normalized,
+                    token = token,
                     profile = null,
                     overwriteProfile = false,
                     jobs = emptyList()
@@ -1007,6 +1050,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 _lastSyncSummary.value = msg
                 _toastMessage.value = msg
+            } catch (e: DesktopNotPairedException) {
+                forgetDesktopPairing()
+                val err = "Pull failed: ${e.message}"
+                _lastSyncSummary.value = err
+                _toastMessage.value = err
             } catch (e: Exception) {
                 val err = "Pull failed: ${e.message}"
                 _lastSyncSummary.value = err

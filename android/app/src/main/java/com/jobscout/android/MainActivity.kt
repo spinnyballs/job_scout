@@ -97,6 +97,7 @@ private fun JobScoutApp(vm: MainViewModel) {
     val undoLabel by vm.undoLabel.collectAsState()
     val desktopSyncUrl by vm.desktopSyncUrl.collectAsState()
     val lastSyncSummary by vm.lastSyncSummary.collectAsState()
+    val desktopPaired by vm.desktopPaired.collectAsState()
     val pendingPastePrefill by vm.pendingPastePrefill.collectAsState()
 
     var currentTab by remember { mutableIntStateOf(0) }
@@ -265,8 +266,9 @@ private fun JobScoutApp(vm: MainViewModel) {
                             configRepo = vm.configRepo,
                             desktopSyncUrl = desktopSyncUrl,
                             lastSyncSummary = lastSyncSummary,
-                            onSyncWithDesktop = { vm.syncWithDesktop(it) },
-                            onPullProfileFromDesktop = { vm.pullProfileFromDesktop(it) },
+                            desktopPaired = desktopPaired,
+                            onSyncWithDesktop = { url, code -> vm.syncWithDesktop(url, code) },
+                            onPullProfileFromDesktop = { url, code -> vm.pullProfileFromDesktop(url, code) },
                             onSaveLlmConfig = { vm.updateLlmConfig(it) },
                             onSaveApiKey = { k, v -> vm.saveApiKey(k, v) },
                             onAddCustomPreset = { l, u, m, kn, kv -> vm.addCustomProviderPreset(l, u, m, kn, kv) },
