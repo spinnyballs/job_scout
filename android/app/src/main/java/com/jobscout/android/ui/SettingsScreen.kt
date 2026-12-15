@@ -3,6 +3,7 @@ package com.jobscout.android.ui
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -15,6 +16,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.jobscout.android.data.ConfigRepository
@@ -29,8 +31,9 @@ fun SettingsScreen(
     configRepo: ConfigRepository,
     desktopSyncUrl: String,
     lastSyncSummary: String?,
-    onSyncWithDesktop: (String) -> Unit,
-    onPullProfileFromDesktop: (String) -> Unit,
+    desktopPaired: Boolean,
+    onSyncWithDesktop: (url: String, pairingCode: String) -> Unit,
+    onPullProfileFromDesktop: (url: String, pairingCode: String) -> Unit,
     onSaveLlmConfig: (LLMProviderConfig) -> Unit,
     onSaveApiKey: (String, String) -> Unit,
     onAddCustomPreset: (String, String, String, String, String) -> Unit,
@@ -57,6 +60,7 @@ fun SettingsScreen(
     var anthropicKeyInput by remember { mutableStateOf("") }
 
     var syncUrlInput by rememberSaveable(desktopSyncUrl) { mutableStateOf(desktopSyncUrl) }
+    var pairingCodeInput by remember { mutableStateOf("") }
     var showAddPresetDialog by rememberSaveable { mutableStateOf(false) }
 
     Column(
@@ -83,18 +87,33 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true
                 )
+                OutlinedTextField(
+                    value = pairingCodeInput,
+                    onValueChange = { pairingCodeInput = it.filter(Char::isDigit).take(6) },
+                    label = { Text(if (desktopPaired) "Pairing code (only to re-pair)" else "Pairing code (from PC's Pair a phone)") },
+                    supportingText = { Text(if (desktopPaired) "Paired with Desktop" else "Not paired yet") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Button(
-                        onClick = { onSyncWithDesktop(syncUrlInput) },
+                        onClick = {
+                            onSyncWithDesktop(syncUrlInput, pairingCodeInput)
+                            pairingCodeInput = ""
+                        },
                         modifier = Modifier.weight(1f)
                     ) {
                         Text("Sync Now")
                     }
                     OutlinedButton(
-                        onClick = { onPullProfileFromDesktop(syncUrlInput) }
+                        onClick = {
+                            onPullProfileFromDesktop(syncUrlInput, pairingCodeInput)
+                            pairingCodeInput = ""
+                        }
                     ) {
                         Text("Pull Profile")
                     }

@@ -5,10 +5,15 @@ import android.content.Intent
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
 import com.jobscout.android.data.ConfigRepository
+import com.jobscout.android.data.SecretStoreException
 import com.jobscout.android.data.JobDatabase
+import com.jobscout.android.data.JobStore
 import com.jobscout.android.domain.ManualJobParser
 import com.jobscout.android.domain.ScoringEngine
+import com.jobscout.android.domain.TailorRunner
 import com.jobscout.android.domain.TailorService
 import com.jobscout.android.model.CandidateProfile
 import com.jobscout.android.model.CustomProviderPreset
@@ -24,12 +29,13 @@ import com.jobscout.android.model.ScanProgress
 import com.jobscout.android.model.ScoreBreakdown
 import com.jobscout.android.model.ScannerConfig
 import com.jobscout.android.model.SearchQueryConfig
+import com.jobscout.android.network.DesktopNotPairedException
 import com.jobscout.android.network.LlmProviderRegistry
 import com.jobscout.android.network.SeekClient
 import com.jobscout.android.network.SyncClient
-import com.jobscout.android.pdf.WebViewPdfRenderer
+import com.jobscout.android.work.ScanWorker
+import com.jobscout.android.work.TailorWorker
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -43,22 +49,19 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.Instant
-import java.util.concurrent.atomic.AtomicBoolean
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val configRepo = ConfigRepository(application)
-    private val db = JobDatabase(application) { configRepo.loadDefaultQaEntries() }
+    private val workManager = WorkManager.getInstance(application)
+    private val tailorRunner = TailorRunner(application)
 
     /**
-     * All SQLite work runs here, never on the main thread. A single background thread keeps
-     * writes in the order they were issued (e.g. a swipe followed by its undo) and stops
-     * list refreshes from racing the writes that triggered them.
+     * All SQLite work runs on [JobStore]'s single background thread, never on the main
+     * thread. It keeps writes in the order they were issued (e.g. a swipe followed by its
+     * undo) and is shared with the background scan and tailoring workers.
      */
-    @OptIn(ExperimentalCoroutinesApi::class)
-    private val dbDispatcher = Dispatchers.IO.limitedParallelism(1)
-
-    private suspend fun <T> onDb(block: JobDatabase.() -> T): T = withContext(dbDispatcher) { db.block() }
+    private suspend fun <T> onDb(block: JobDatabase.() -> T): T = JobStore.use(getApplication(), block)
 
     /** Bumped by [refreshJobs] to re-run the jobs list query with the current search/filter. */
     private val jobsRefreshTick = MutableStateFlow(0L)
@@ -103,6 +106,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _lastSyncSummary = MutableStateFlow<String?>(null)
     val lastSyncSummary: StateFlow<String?> = _lastSyncSummary.asStateFlow()
 
+    private val _desktopPaired = MutableStateFlow(configRepo.getDesktopSyncToken().isNotBlank())
+    val desktopPaired: StateFlow<Boolean> = _desktopPaired.asStateFlow()
+
     private val _tailorQueue = MutableStateFlow<Set<Long>>(emptySet())
     val tailorQueue: StateFlow<Set<Long>> = _tailorQueue.asStateFlow()
 
@@ -117,19 +123,82 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private var pendingUndo: (() -> Unit)? = null
 
-    private val pendingAngles = mutableMapOf<Long, String>()
-    private val tailorChannel = kotlinx.coroutines.channels.Channel<Long>(kotlinx.coroutines.channels.Channel.UNLIMITED)
-    private val scanLock = AtomicBoolean(false)
+    /** Jobs sent to WorkManager whose request hasn't shown up in its queue yet. */
+    private val tailorJustQueued = MutableStateFlow<Set<Long>>(emptySet())
 
     init {
         observeJobsList()
         refreshQa()
+        configRepo.takeSecretStorageWarning()?.let { _toastMessage.value = it }
+        observeScanWork()
+        observeTailorWork()
+    }
+
+    /**
+     * Scans run in [ScanWorker] so they survive the app going to the background. This
+     * mirrors the worker's progress into [scanProgress] and reloads the list when it ends.
+     */
+    private fun observeScanWork() {
+        val startedAt = System.currentTimeMillis()
         viewModelScope.launch {
-            for (jobId in tailorChannel) {
-                _activeTailorId.value = jobId
-                runCatching { performTailor(jobId, pendingAngles.remove(jobId) ?: "") }
-                _tailorQueue.value = _tailorQueue.value - jobId
-                _activeTailorId.value = null
+            var lastFinishedId: java.util.UUID? = null
+            workManager.getWorkInfosForUniqueWorkFlow(ScanWorker.UNIQUE_NAME).collect { infos ->
+                val info = infos.firstOrNull { !it.state.isFinished } ?: infos.lastOrNull()
+                if (info == null) {
+                    _scanProgress.value = ScanProgress()
+                    return@collect
+                }
+                val finishedAt = ScanWorker.finishedAt(info)
+                // Don't bring back the banner for a scan that ended long before the app opened.
+                _scanProgress.value = if (finishedAt != null && finishedAt < startedAt - SCAN_RESULT_TTL_MS) {
+                    ScanProgress()
+                } else {
+                    ScanWorker.scanProgressOf(info)
+                }
+                if (info.state.isFinished && info.id != lastFinishedId) {
+                    lastFinishedId = info.id
+                    refreshJobs()
+                }
+            }
+        }
+    }
+
+    /**
+     * Tailoring runs in [TailorWorker], one job at a time. This keeps [tailorQueue] and
+     * [activeTailorId] in step with WorkManager, reloads jobs as text and PDFs are saved,
+     * and shows each result once.
+     */
+    private fun observeTailorWork() {
+        viewModelScope.launch {
+            // Requests that had already finished before the app opened are not toasted again.
+            var seenFinished: MutableSet<java.util.UUID>? = null
+            var lastSignature: Set<String> = emptySet()
+            combine(workManager.getWorkInfosByTagFlow(TailorWorker.TAG), tailorJustQueued) { infos, justQueued ->
+                infos to justQueued
+            }.collect { (infos, justQueued) ->
+                val pending = infos.filter { !it.state.isFinished }
+                val pendingIds = pending.mapNotNull { TailorWorker.jobIdOf(it) }.toSet()
+                val queuedNow = justQueued - pendingIds
+                if (queuedNow != justQueued) tailorJustQueued.value = queuedNow
+                _tailorQueue.value = pendingIds + queuedNow
+                _activeTailorId.value = pending.firstOrNull { it.state == WorkInfo.State.RUNNING }
+                    ?.let { TailorWorker.jobIdOf(it) }
+
+                val seen = seenFinished
+                if (seen == null) {
+                    seenFinished = infos.filter { it.state.isFinished }.mapTo(mutableSetOf()) { it.id }
+                } else {
+                    infos.filter { it.state.isFinished && seen.add(it.id) }.forEach { info ->
+                        TailorWorker.messageOf(info)?.let { _toastMessage.value = it }
+                    }
+                }
+
+                // Reload when the tailored text is saved and again when the PDFs are done.
+                val signature = infos.mapTo(mutableSetOf()) { "${it.id}:${it.state}:${TailorWorker.stageOf(it)}" }
+                if (signature != lastSignature) {
+                    lastSignature = signature
+                    refreshJobs()
+                }
             }
         }
     }
@@ -199,135 +268,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Starts a scan in the background; does nothing if one is already running. */
     fun runScan(maxAutoSalaryProbes: Int = 6) {
-        if (!scanLock.compareAndSet(false, true)) return
-        viewModelScope.launch {
-            val cfg = _config.value
-            val client = SeekClient(cfg.requestDelayMs)
-            val enabledQueries = cfg.queries.filter { it.enabled }
-            val errors = mutableListOf<String>()
-
-            _scanProgress.value = ScanProgress(
-                isRunning = true,
-                stage = "searching",
-                message = "Scanning ${enabledQueries.size} search profile(s)...",
-                queriesTotal = enabledQueries.size
-            )
-
-            try {
-                val batch = linkedMapOf<String, NormalizedJob>()
-                var fetched = 0
-                enabledQueries.forEachIndexed { idx, q ->
-                    _scanProgress.value = _scanProgress.value.copy(
-                        message = "[${idx + 1}/${enabledQueries.size}] ${q.name}..."
-                    )
-                    try {
-                        val items = client.search(cfg.defaultBoard, q)
-                        for (item in items) {
-                            fetched++
-                            val existing = batch[item.externalId]
-                            if (existing != null) {
-                                q.name.let { name ->
-                                    if (name !in existing.matchedQueries) existing.matchedQueries.add(name)
-                                }
-                            } else {
-                                batch[item.externalId] = item
-                            }
-                        }
-                    } catch (e: Exception) {
-                        errors.add("${q.name}: ${e.message}")
-                    }
-                    _scanProgress.value = _scanProgress.value.copy(
-                        queriesDone = idx + 1,
-                        fetched = fetched,
-                        errors = errors.toList()
-                    )
-                }
-
-                _scanProgress.value = _scanProgress.value.copy(stage = "enriching")
-                val itemsList = batch.values.toList()
-                val probeCandidates = mutableListOf<Triple<Long, NormalizedJob, Int>>()
-                var newCount = 0
-                var detailsDone = 0
-
-                itemsList.forEachIndexed { i, job ->
-                    val existing = onDb { getExistingRaw(job.source, job.externalId) }
-                    val preScore = ScoringEngine.scoreJob(job, cfg)
-                    val needsDetail = cfg.fetchDetailsForAllNew &&
-                        (existing == null || existing.descriptionText.isBlank())
-
-                    if (needsDetail && preScore.blockedReason == null) {
-                        _scanProgress.value = _scanProgress.value.copy(
-                            message = "Fetching JD (${i + 1}/${itemsList.size}): ${job.title.take(32)}..."
-                        )
-                        runCatching { client.enrichDetail(cfg.defaultBoard, job) }
-                            .onSuccess { detailsDone++ }
-                            .onFailure { errors.add("JD ${job.externalId}: ${it.message}") }
-                    } else if (existing != null && existing.descriptionText.isNotBlank()) {
-                        job.descriptionHtml = existing.descriptionHtml
-                        job.descriptionText = existing.descriptionText
-                        job.isLinkOut = existing.isLinkOut
-                        if (job.salaryEstMin == null) {
-                            job.salaryEstMin = existing.salaryEstMin
-                            job.salaryEstMax = existing.salaryEstMax
-                        }
-                    }
-
-                    val finalScore = ScoringEngine.scoreJob(job, cfg)
-                    val (rowId, isNew) = onDb { upsertJob(job, finalScore) }
-                    if (isNew) newCount++
-
-                    if (finalScore.blockedReason == null && job.salaryEstMin == null &&
-                        finalScore.score >= cfg.probeSalaryAboveScore
-                    ) {
-                        probeCandidates.add(Triple(rowId, job, finalScore.score))
-                    }
-
-                    _scanProgress.value = _scanProgress.value.copy(
-                        newJobs = newCount,
-                        detailsDone = detailsDone,
-                        errors = errors.toList()
-                    )
-                }
-
-                if (probeCandidates.isNotEmpty() && maxAutoSalaryProbes > 0) {
-                    _scanProgress.value = _scanProgress.value.copy(stage = "probing_salary")
-                    val top = probeCandidates.sortedByDescending { it.third }.take(maxAutoSalaryProbes)
-                    var salDone = 0
-                    top.forEachIndexed { idx, (rowId, job, _) ->
-                        _scanProgress.value = _scanProgress.value.copy(
-                            message = "Probing salary (${idx + 1}/${top.size}): ${job.title.take(30)}..."
-                        )
-                        runCatching { client.probeSalary(cfg.defaultBoard, job) }
-                            .onSuccess { (smin, smax) ->
-                                if (smin != null) {
-                                    job.salaryEstMin = smin
-                                    job.salaryEstMax = smax
-                                    val bd = ScoringEngine.scoreJob(job, cfg)
-                                    onDb { updateSalary(rowId, smin, smax, bd) }
-                                    salDone++
-                                }
-                            }
-                        _scanProgress.value = _scanProgress.value.copy(salariesDone = salDone)
-                    }
-                }
-
-                refreshJobs()
-                _scanProgress.value = _scanProgress.value.copy(
-                    isRunning = false,
-                    stage = "done",
-                    message = "Done: $newCount new jobs ($fetched scanned)"
-                )
-            } catch (e: Exception) {
-                _scanProgress.value = _scanProgress.value.copy(
-                    isRunning = false,
-                    stage = "error",
-                    message = "Scan failed: ${e.message}"
-                )
-            } finally {
-                scanLock.set(false)
-            }
-        }
+        if (_scanProgress.value.isRunning) return
+        ScanWorker.enqueue(getApplication(), maxAutoSalaryProbes)
     }
 
     fun requestPasteJdPrefill(url: String = "", jdText: String = "") {
@@ -620,91 +564,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _toastMessage.value = "Already queued for AI tailoring"
             return
         }
-        if (extraAngle.isNotBlank()) pendingAngles[jobId] = extraAngle
+        tailorJustQueued.update { it + jobId }
         _tailorQueue.value = _tailorQueue.value + jobId
-        tailorChannel.trySend(jobId)
         _toastMessage.value = "Queued for AI tailoring"
+        // The title is only for the notification, so use what is already in memory.
+        val title = (_selectedJob.value?.takeIf { it.id == jobId } ?: _jobs.value.firstOrNull { it.id == jobId })
+            ?.title.orEmpty()
+        TailorWorker.enqueue(getApplication(), jobId, title, extraAngle)
     }
 
     fun tailorAndRenderPdf(jobId: Long, extraAngle: String = "") {
         enqueueTailor(jobId, extraAngle)
-    }
-
-    private suspend fun renderPdfsForTailoredPayload(
-        rec: JobRecord,
-        payload: com.jobscout.android.model.TailoredApplicationPayload,
-        modelUsed: String
-    ) {
-        val profile = _profile.value
-        val folderName = "job_${rec.id}_${TailorService.slugify(rec.company)}_${TailorService.slugify(rec.title)}"
-        val outDir = File(getApplication<Application>().filesDir, "artifacts/$folderName")
-        withContext(Dispatchers.IO) { outDir.mkdirs() }
-
-        val baseName = "${TailorService.slugify(profile.fullName)}_${TailorService.slugify(rec.company)}_${TailorService.slugify(rec.title)}"
-        val cvFileName = "${baseName}_CV.pdf"
-        val clFileName = "${baseName}_Cover_Letter.pdf"
-
-        val cvHtml = TailorService.renderCvHtml(profile, payload)
-        val clHtml = TailorService.renderCoverLetterHtml(profile, payload, rec.title, rec.company)
-
-        val cvPdf = File(outDir, cvFileName)
-        val clPdf = File(outDir, clFileName)
-
-        WebViewPdfRenderer.renderHtmlToPdf(getApplication(), cvHtml, cvPdf)
-        WebViewPdfRenderer.renderHtmlToPdf(getApplication(), clHtml, clPdf)
-
-        withContext(Dispatchers.IO) {
-            WebViewPdfRenderer.copyToDownloads(getApplication(), cvPdf, cvFileName)
-            WebViewPdfRenderer.copyToDownloads(getApplication(), clPdf, clFileName)
-        }
-
-        onDb {
-            saveTailoredPackage(
-                jobId = rec.id,
-                payload = payload,
-                modelUsed = modelUsed,
-                cvPdfPath = cvPdf.absolutePath,
-                clPdfPath = clPdf.absolutePath
-            )
-        }
-    }
-
-    private suspend fun performTailor(jobId: Long, extraAngle: String) {
-        val rec = onDb { getJob(jobId) } ?: return
-        var savedPayload = false
-        try {
-            val provider = LlmProviderRegistry.create(_config.value.llm, configRepo)
-            val profile = _profile.value
-            val qa = onDb { listQaEntries() }
-            val payload = TailorService.generateTailoredPackage(provider, profile, rec, qa, extraAngle)
-            val modelName = provider.currentModelName()
-
-            // Phase 1: Immediately persist the tailored JSON in SQLite BEFORE rendering PDFs
-            // so a WebView or background interruption never loses a billed LLM response.
-            onDb {
-                saveTailoredPackage(
-                    jobId = jobId,
-                    payload = payload,
-                    modelUsed = modelName,
-                    cvPdfPath = rec.cvPdfPath,
-                    clPdfPath = rec.coverLetterPdfPath
-                )
-            }
-            savedPayload = true
-            refreshJobs()
-
-            // Phase 2: Render A4 PDFs locally from the saved payload
-            renderPdfsForTailoredPayload(rec, payload, modelName)
-            refreshJobs()
-            _toastMessage.value = "Tailored PDFs saved to Downloads/JobScout: ${rec.title}"
-        } catch (e: Exception) {
-            if (savedPayload) {
-                refreshJobs()
-                _toastMessage.value = "Tailored text saved! PDF render interrupted (${e.message}) — tap 'Build PDFs (No AI Call)'."
-            } else {
-                _toastMessage.value = "Tailoring failed (${rec.title.take(22)}): ${e.message}"
-            }
-        }
     }
 
     fun renderPdfsFromSavedPackage(jobId: Long) {
@@ -717,7 +587,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             _busyMessage.value = "Building A4 CV & Cover Letter PDFs from saved text..."
             try {
-                renderPdfsForTailoredPayload(
+                tailorRunner.renderPdfs(
                     rec = rec,
                     payload = payload,
                     modelUsed = rec.tailoredModelUsed ?: "saved"
@@ -735,7 +605,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun resetTailoredToShortlisted(jobId: Long) {
         viewModelScope.launch {
             val rec = onDb { getJob(jobId) } ?: return@launch
-            val folderName = "job_${rec.id}_${TailorService.slugify(rec.company)}_${TailorService.slugify(rec.title)}"
+            val folderName = TailorRunner.artifactFolderName(rec)
             withContext(Dispatchers.IO) {
                 listOfNotNull(rec.cvPdfPath, rec.coverLetterPdfPath).forEach { path ->
                     runCatching { File(path).delete() }
@@ -814,8 +684,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun addCustomProviderPreset(label: String, baseUrl: String, model: String, apiKeyName: String, apiKeyValue: String) {
         val cleanId = "custom_${label.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')}"
         val keyEnv = apiKeyName.trim().ifBlank { "${cleanId.uppercase()}_API_KEY" }
-        if (apiKeyValue.isNotBlank()) {
-            configRepo.setApiKey(keyEnv, apiKeyValue)
+        if (apiKeyValue.isNotBlank() && !storeApiKey(keyEnv, apiKeyValue)) {
+            return
         }
         val preset = CustomProviderPreset(
             id = cleanId,
@@ -830,9 +700,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun saveApiKey(keyName: String, value: String) {
-        configRepo.setApiKey(keyName, value)
-        _toastMessage.value = if (value.isBlank()) "Cleared $keyName" else "Saved $keyName"
+        if (storeApiKey(keyName, value)) {
+            _toastMessage.value = if (value.isBlank()) "Cleared $keyName" else "Saved $keyName"
+        }
     }
+
+    /** Returns false (and tells the user) if the key couldn't be stored encrypted. */
+    private fun storeApiKey(keyName: String, value: String): Boolean =
+        try {
+            configRepo.setApiKey(keyName, value)
+            true
+        } catch (e: SecretStoreException) {
+            _toastMessage.value = "Saving $keyName failed: ${e.message}. The key was not stored."
+            false
+        }
 
     fun toggleQueryEnabled(index: Int) {
         val cur = _config.value
@@ -922,17 +803,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun syncWithDesktop(rawUrl: String, overwriteDesktopProfile: Boolean = true) {
+    /**
+     * Returns the token to send to Desktop. If the user typed a pairing code, swap it for a
+     * fresh token first (this also re-pairs a phone whose old pairing was removed on Desktop).
+     */
+    private suspend fun desktopTokenFor(normalizedUrl: String, pairingCode: String): String {
+        val code = pairingCode.filter { it.isDigit() }
+        if (code.isNotEmpty()) {
+            val previousBusy = _busyMessage.value
+            _busyMessage.value = "Pairing with Desktop..."
+            val deviceName = listOf(android.os.Build.MANUFACTURER, android.os.Build.MODEL)
+                .filter { !it.isNullOrBlank() }
+                .joinToString(" ")
+            val token = SyncClient.pairWithDesktop(normalizedUrl, code, deviceName)
+            configRepo.setDesktopSyncToken(token)
+            _desktopPaired.value = true
+            _busyMessage.value = previousBusy
+            return token
+        }
+        return configRepo.getDesktopSyncToken().ifBlank {
+            throw DesktopNotPairedException(
+                "Not paired yet. On Desktop open Phone Sync, choose Pair a phone, and enter the code here."
+            )
+        }
+    }
+
+    private fun forgetDesktopPairing() {
+        configRepo.clearDesktopSyncToken()
+        _desktopPaired.value = false
+    }
+
+    fun syncWithDesktop(rawUrl: String, pairingCode: String = "", overwriteDesktopProfile: Boolean = true) {
         viewModelScope.launch {
             _busyMessage.value = "Syncing with Desktop & checking live job availability..."
             try {
                 val normalized = SyncClient.normalizeBaseUrl(rawUrl)
                 configRepo.setDesktopSyncUrl(normalized)
                 _desktopSyncUrl.value = normalized
+                val token = desktopTokenFor(normalized, pairingCode)
 
                 val jobsToSync = onDb { listJobsForSync() }
                 val res = SyncClient.syncWithDesktop(
                     rawUrl = normalized,
+                    token = token,
                     profile = _profile.value,
                     overwriteProfile = overwriteDesktopProfile,
                     jobs = jobsToSync
@@ -966,6 +879,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 _lastSyncSummary.value = msg
                 _toastMessage.value = msg
+            } catch (e: DesktopNotPairedException) {
+                forgetDesktopPairing()
+                val err = "Wi-Fi Sync failed: ${e.message}"
+                _lastSyncSummary.value = err
+                _toastMessage.value = err
             } catch (e: Exception) {
                 val err = "Wi-Fi Sync failed: ${e.message}"
                 _lastSyncSummary.value = err
@@ -976,16 +894,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun pullProfileFromDesktop(rawUrl: String) {
+    fun pullProfileFromDesktop(rawUrl: String, pairingCode: String = "") {
         viewModelScope.launch {
             _busyMessage.value = "Pulling Profile & Pipeline from Desktop..."
             try {
                 val normalized = SyncClient.normalizeBaseUrl(rawUrl)
                 configRepo.setDesktopSyncUrl(normalized)
                 _desktopSyncUrl.value = normalized
+                val token = desktopTokenFor(normalized, pairingCode)
 
                 val res = SyncClient.syncWithDesktop(
                     rawUrl = normalized,
+                    token = token,
                     profile = null,
                     overwriteProfile = false,
                     jobs = emptyList()
@@ -1008,6 +928,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 _lastSyncSummary.value = msg
                 _toastMessage.value = msg
+            } catch (e: DesktopNotPairedException) {
+                forgetDesktopPairing()
+                val err = "Pull failed: ${e.message}"
+                _lastSyncSummary.value = err
+                _toastMessage.value = err
             } catch (e: Exception) {
                 val err = "Pull failed: ${e.message}"
                 _lastSyncSummary.value = err
@@ -1056,5 +981,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private companion object {
         /** Wait this long after the last keystroke before querying the jobs list. */
         const val SEARCH_DEBOUNCE_MS = 250L
+
+        /** A finished scan's result banner is shown again on app open only within this window. */
+        const val SCAN_RESULT_TTL_MS = 60 * 60 * 1000L
     }
 }
