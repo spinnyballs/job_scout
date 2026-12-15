@@ -22,15 +22,15 @@ enum class JobStatus(val value: String) {
         get() = this in setOf(APPLIED, INTERVIEW, NO_REPLY, REJECTED)
 
     fun displayLabel(): String = when (this) {
-        DISCOVERED -> "NEW"
-        SHORTLISTED -> "SHORTLISTED"
-        SKIPPED -> "SKIPPED"
-        BLOCKED -> "BLOCKED"
-        TAILORED -> "TAILORED"
-        APPLIED -> "APPLIED"
-        INTERVIEW -> "INTERVIEW"
-        NO_REPLY -> "NO REPLY"
-        REJECTED -> "NOT SELECTED"
+        DISCOVERED -> "New"
+        SHORTLISTED -> "Shortlisted"
+        SKIPPED -> "Skipped"
+        BLOCKED -> "Blocked"
+        TAILORED -> "Tailored"
+        APPLIED -> "Applied"
+        INTERVIEW -> "Interview"
+        NO_REPLY -> "No reply"
+        REJECTED -> "Not selected"
     }
 
     companion object {
