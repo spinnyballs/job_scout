@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.text.HtmlCompat
 import com.jobscout.android.domain.ManualJobParser
+import com.jobscout.android.domain.TailorStep
 import com.jobscout.android.model.JobRecord
 import com.jobscout.android.model.JobStatus
 import com.jobscout.android.ui.theme.JobScoutTheme

@@ -196,8 +196,8 @@ fun JobsScreen(
                 items(jobs, key = { "${statusFilter ?: "all"}_${it.id}" }) { job ->
                     SwipeableJobItem(
                         job = job,
-                        activeProgress = tailorProgress?.takeIf { it.jobId == job.id && job.id == activeTailorId },
-                        isActiveTailoring = job.id == activeTailorId,
+                        activeProgress = tailorProgress?.takeIf { it.jobId == job.id },
+                        isActiveTailoring = job.id == activeTailorId || tailorProgress?.jobId == job.id,
                         queuePosition = waiting.indexOf(job.id) + 1,
                         onClick = { onSelectJob(job) },
                         onSwipeStatus = { newStatus -> onSwipeStatus(job, newStatus) },

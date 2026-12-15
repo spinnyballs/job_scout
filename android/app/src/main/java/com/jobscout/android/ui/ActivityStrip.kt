@@ -35,11 +35,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.jobscout.android.domain.TailorStep
 import kotlinx.coroutines.delay
 import kotlin.math.exp
-
-/** The stages of making a tailored CV and cover letter. */
-enum class TailorStep { WRITING, BUILDING_CV, BUILDING_COVER_LETTER, SAVING }
 
 /**
  * Progress of the CV / cover letter job that is running now.
@@ -133,7 +131,7 @@ fun GenerationProgress(
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (showTitle) {
             Text(
-                text = "Tailoring: ${progress.jobTitle}",
+                text = if (progress.jobTitle.isBlank()) "Tailoring your CV and cover letter" else "Tailoring: ${progress.jobTitle}",
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,

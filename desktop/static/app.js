@@ -1455,26 +1455,138 @@ async function saveProfileModal() {
 }
 
 /* Phone Wi-Fi Sync Modal */
-async function openPhoneSyncModal() {
-  $("sync-modal").classList.remove("hidden");
-  $("sync-info-body").innerHTML = "Detecting local Wi-Fi IP...";
-  try {
-    const info = await api("/api/sync/info");
-    const urls = info.sync_urls || [];
-    $("sync-info-body").innerHTML = `
-      <div style="margin-bottom:8px;"><strong>Desktop Sync URL(s):</strong></div>
-      ${urls.length ? urls.map((u) => `
+let _syncPollTimer = null;
+
+window.stopSyncPolling = stopSyncPolling;
+function stopSyncPolling() {
+  if (_syncPollTimer) {
+    clearInterval(_syncPollTimer);
+    _syncPollTimer = null;
+  }
+}
+
+function renderSyncInfo(info) {
+  const urls = info.sync_urls || [];
+  const devices = info.devices || [];
+  const pairing = info.pairing || { active: false };
+  const muted = 'style="font-size:12px;color:#93a0b8;"';
+
+  if (!info.enabled) {
+    return `
+      <div style="margin-bottom:10px;">Phone sync is <strong>off</strong>. Job Scout only accepts connections from this computer.</div>
+      <div style="margin-bottom:10px;font-size:12px;color:#93a0b8;">
+        Turning it on lets phones you pair send jobs and your profile over Wi-Fi. Other devices on the network still can't open the dashboard.
+      </div>
+      <button class="btn btn-primary" onclick="setPhoneSyncEnabled(true)">Turn on phone sync</button>`;
+  }
+
+  const restartNote = info.listening_on_lan === false
+    ? `<div style="color:#fcd34d;margin-bottom:10px;">Restart Job Scout so your phone can reach it. It's still listening on this computer only.</div>`
+    : "";
+
+  const urlBlock = urls.length
+    ? urls.map((u) => `
         <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;">
           <code style="flex:1;padding:6px 8px;background:#0f172a;border-radius:6px;">${escapeHtml(u)}</code>
           <button class="btn btn-small btn-secondary" onclick="navigator.clipboard.writeText(${JSON.stringify(u).replaceAll('"', '&quot;')})">Copy</button>
-        </div>`).join("") : '<div style="color:#fcd34d;">Could not detect LAN IP — check ipconfig / Wi-Fi connection.</div>'}
-      <div style="font-size:12px;color:#93a0b8;margin-top:10px;">
-        Active from phone: <strong>${info.synced_from_phone}</strong> · Total pipeline (Shortlisted → Closed): <strong>${info.pipeline_count ?? info.applied_count}</strong> · Applied+: <strong>${info.applied_count}</strong>
-      </div>`;
+        </div>`).join("")
+    : '<div style="color:#fcd34d;">Could not detect LAN IP — check ipconfig / Wi-Fi connection.</div>';
+
+  const pairBlock = pairing.active
+    ? `
+      <div style="margin:12px 0;padding:12px;border-radius:8px;background:#0f172a;text-align:center;">
+        <div ${muted}>Enter this code on your phone (Settings &rarr; Desktop Wi-Fi Sync) and tap Sync Now</div>
+        <div style="font-size:34px;letter-spacing:8px;font-weight:700;margin:6px 0;font-family:monospace;">${escapeHtml(pairing.code)}</div>
+        <div ${muted}>Expires in ${Math.ceil((pairing.expires_in || 0) / 60)} min</div>
+        <button class="btn btn-small btn-secondary" style="margin-top:8px;" onclick="cancelPhonePairing()">Cancel</button>
+      </div>`
+    : `<button class="btn btn-primary" style="margin:10px 0;" onclick="startPhonePairing()">Pair a phone</button>`;
+
+  const deviceBlock = devices.length
+    ? devices.map((d) => `
+        <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;">
+          <div style="flex:1;">
+            <div>${escapeHtml(d.name || "Phone")}</div>
+            <div ${muted}>Paired ${escapeHtml(formatRelDate(d.paired_at))}${d.last_seen_at ? " · last sync " + escapeHtml(formatRelDate(d.last_seen_at)) : ""}</div>
+          </div>
+          <button class="btn btn-small btn-secondary" onclick="revokePhoneDevice(${JSON.stringify(d.id).replaceAll('"', '&quot;')})">Remove</button>
+        </div>`).join("")
+    : `<div ${muted}>No phones paired yet.</div>`;
+
+  return `
+    ${restartNote}
+    <div style="margin-bottom:8px;"><strong>Desktop Sync URL(s):</strong></div>
+    ${urlBlock}
+    ${pairBlock}
+    <div style="margin:6px 0;"><strong>Paired phones</strong></div>
+    ${deviceBlock}
+    <div style="font-size:12px;color:#93a0b8;margin-top:10px;">
+      Active from phone: <strong>${info.synced_from_phone}</strong> · Total pipeline (Shortlisted → Closed): <strong>${info.pipeline_count ?? info.applied_count}</strong> · Applied+: <strong>${info.applied_count}</strong>
+    </div>
+    <div style="margin-top:12px;">
+      <button class="btn btn-small btn-secondary" onclick="setPhoneSyncEnabled(false)">Turn off phone sync</button>
+    </div>`;
+}
+
+async function refreshPhoneSyncModal() {
+  if ($("sync-modal").classList.contains("hidden")) {
+    stopSyncPolling();
+    return;
+  }
+  try {
+    const info = await api("/api/sync/info");
+    $("sync-info-body").innerHTML = renderSyncInfo(info);
+    if (info.pairing && info.pairing.active) {
+      if (!_syncPollTimer) _syncPollTimer = setInterval(refreshPhoneSyncModal, 2000);
+    } else {
+      stopSyncPolling();
+    }
   } catch (e) {
+    stopSyncPolling();
     $("sync-info-body").textContent = "Error: " + e.message;
   }
 }
+
+async function openPhoneSyncModal() {
+  $("sync-modal").classList.remove("hidden");
+  $("sync-info-body").innerHTML = "Detecting local Wi-Fi IP...";
+  await refreshPhoneSyncModal();
+}
+
+window.setPhoneSyncEnabled = async (enabled) => {
+  try {
+    await api("/api/sync/enable", { method: "POST", body: JSON.stringify({ enabled }) });
+  } catch (e) {
+    alert("Could not change phone sync: " + e.message);
+  }
+  await refreshPhoneSyncModal();
+};
+
+window.startPhonePairing = async () => {
+  try {
+    await api("/api/sync/pairing/start", { method: "POST" });
+  } catch (e) {
+    alert("Could not start pairing: " + e.message);
+  }
+  await refreshPhoneSyncModal();
+};
+
+window.cancelPhonePairing = async () => {
+  try {
+    await api("/api/sync/pairing/cancel", { method: "POST" });
+  } catch (_) {}
+  await refreshPhoneSyncModal();
+};
+
+window.revokePhoneDevice = async (deviceId) => {
+  if (!confirm("Remove this phone? It will need a new pairing code to sync again.")) return;
+  try {
+    await api(`/api/sync/devices/${encodeURIComponent(deviceId)}`, { method: "DELETE" });
+  } catch (e) {
+    alert("Could not remove phone: " + e.message);
+  }
+  await refreshPhoneSyncModal();
+};
 
 /* Add Job Modal (SEEK Link or Paste JD) */
 let _importMode = "seek";
