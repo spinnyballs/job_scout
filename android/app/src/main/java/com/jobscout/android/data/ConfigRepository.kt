@@ -21,7 +21,7 @@ class ConfigRepository(private val context: Context) {
     private val profileFile = File(context.filesDir, "candidate_profile.json")
 
     /** Keystore-backed; never falls back to plaintext. See [SecretStore]. */
-    private val secrets: SecretStore by lazy { SecretStore(context) }
+    private val secrets: SecretStore by lazy { SecretStore.forApiKeys(context) }
 
     fun loadConfig(): ScannerConfig {
         if (!configFile.exists()) {
@@ -104,47 +104,28 @@ class ConfigRepository(private val context: Context) {
     }
 
     // --- Desktop pairing token (issued by Desktop's /api/sync/pair) ---
-    // Kept in its own encrypted file so it never shows up in the API key list. If the Keystore
-    // is unusable the token is held in memory only (re-pair after restart), never in plaintext.
+    // Kept in its own Keystore-encrypted file so it never shows up in the API key list. If the
+    // Keystore is unusable the token is held in memory only (re-pair after restart), never in
+    // plaintext.
 
-    private val syncSecretsPrefs: SharedPreferences? by lazy {
-        try {
-            val masterKey = MasterKey.Builder(context)
-                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-                .build()
-            EncryptedSharedPreferences.create(
-                context,
-                "job_scout_sync_secrets",
-                masterKey,
-                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-            )
-        } catch (_: Exception) {
-            null
-        }
-    }
+    private val syncSecrets: SecretStore by lazy { SecretStore.forSyncToken(context) }
 
-    @Volatile
-    private var memoryOnlySyncToken: String = ""
-
-    fun getDesktopSyncToken(): String {
-        val prefs = syncSecretsPrefs ?: return memoryOnlySyncToken
-        // A restored backup can't be decrypted on a new device; treat that as "not paired".
-        return runCatching { prefs.getString("desktop_sync_token", "")?.trim() }.getOrNull() ?: ""
-    }
+    fun getDesktopSyncToken(): String =
+        memoryOnlySyncToken.ifBlank { syncSecrets.get(SYNC_TOKEN_KEY) }
 
     fun setDesktopSyncToken(token: String) {
-        val prefs = syncSecretsPrefs
-        if (prefs == null) {
-            memoryOnlySyncToken = token.trim()
-        } else {
-            prefs.edit().putString("desktop_sync_token", token.trim()).apply()
+        val cleaned = token.trim()
+        try {
+            syncSecrets.put(SYNC_TOKEN_KEY, cleaned)
+            memoryOnlySyncToken = ""
+        } catch (_: SecretStoreException) {
+            memoryOnlySyncToken = cleaned
         }
     }
 
     fun clearDesktopSyncToken() {
         memoryOnlySyncToken = ""
-        syncSecretsPrefs?.edit()?.remove("desktop_sync_token")?.apply()
+        syncSecrets.remove(SYNC_TOKEN_KEY)
     }
 
     fun maskKey(value: String): String =
@@ -153,4 +134,12 @@ class ConfigRepository(private val context: Context) {
             value.length >= 6 -> "••••${value.takeLast(4)}"
             else -> "Set"
         }
+
+    companion object {
+        private const val SYNC_TOKEN_KEY = "desktop_sync_token"
+
+        /** Process-wide, so every ConfigRepository instance sees the same in-memory token. */
+        @Volatile
+        private var memoryOnlySyncToken: String = ""
+    }
 }

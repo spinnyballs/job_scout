@@ -20,17 +20,26 @@ class SecretStoreException(message: String, cause: Throwable? = null) : Exceptio
  * Stores API keys encrypted with an AES-256-GCM key that lives in the Android Keystore and
  * never leaves it. Only ciphertext reaches disk, in the `job_scout_secrets_v2` preferences
  * file, which is excluded from cloud backup and device transfer (see res/xml/backup_rules.xml
- * and res/xml/data_extraction_rules.xml).
+ * and res/xml/data_extraction_rules.xml). The desktop pairing token uses the same scheme in its
+ * own `job_scout_sync_secrets_v2` file, so it never shows up in the API key list.
+ *
+ * Use [forApiKeys] or [forSyncToken] rather than the constructor: one instance per file per
+ * process keeps the decrypted cache consistent between the UI and background workers, and the
+ * legacy migration runs once.
  *
  * There is deliberately no plaintext fallback: if the Keystore is unusable, writes throw
  * [SecretStoreException] and reads return "". If stored ciphertext can no longer be decrypted
  * (for example the Keystore key was wiped or the file came from another device) the entries are
  * dropped and [needsReentry] is set so the UI can ask the user to enter the keys again.
  */
-class SecretStore(private val context: Context) {
+class SecretStore private constructor(
+    private val context: Context,
+    prefsName: String,
+    migrateLegacy: Boolean,
+) {
 
     private val prefs: SharedPreferences =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
 
     /** Decrypted values, so Compose recompositions don't hit the Keystore every frame. */
     private val cache = mutableMapOf<String, String>()
@@ -61,7 +70,7 @@ class SecretStore(private val context: Context) {
             needsReentry = true
         }
 
-        LegacySecrets.migrateInto(context, this)
+        if (migrateLegacy) LegacySecrets.migrateInto(context, this)
     }
 
     @Synchronized
@@ -171,12 +180,25 @@ class SecretStore(private val context: Context) {
     companion object {
         private const val TAG = "SecretStore"
         const val PREFS_NAME = "job_scout_secrets_v2"
+        const val SYNC_PREFS_NAME = "job_scout_sync_secrets_v2"
         private const val KEY_ALIAS = "job_scout_secrets_v2"
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val FORMAT_VERSION = "v1"
         private const val IV_BYTES = 12
         private const val TAG_BITS = 128
+
+        private val instances = mutableMapOf<String, SecretStore>()
+
+        /** API keys, shown in Settings. Also moves keys saved by older app versions. */
+        fun forApiKeys(context: Context): SecretStore = shared(context, PREFS_NAME, migrateLegacy = true)
+
+        /** The desktop Wi-Fi sync pairing token. */
+        fun forSyncToken(context: Context): SecretStore = shared(context, SYNC_PREFS_NAME, migrateLegacy = false)
+
+        @Synchronized
+        private fun shared(context: Context, prefsName: String, migrateLegacy: Boolean): SecretStore =
+            instances.getOrPut(prefsName) { SecretStore(context.applicationContext, prefsName, migrateLegacy) }
     }
 }
 

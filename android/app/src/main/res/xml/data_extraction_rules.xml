@@ -6,10 +6,12 @@
         <exclude domain="sharedpref" path="job_scout_secrets_v2.xml" />
         <exclude domain="sharedpref" path="job_scout_secrets.xml" />
         <exclude domain="sharedpref" path="job_scout_secrets_fallback.xml" />
+        <exclude domain="sharedpref" path="job_scout_sync_secrets_v2.xml" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="job_scout_secrets_v2.xml" />
         <exclude domain="sharedpref" path="job_scout_secrets.xml" />
         <exclude domain="sharedpref" path="job_scout_secrets_fallback.xml" />
+        <exclude domain="sharedpref" path="job_scout_sync_secrets_v2.xml" />
     </device-transfer>
 </data-extraction-rules>
