@@ -2,8 +2,6 @@ package com.jobscout.android.data
 
 import android.content.Context
 import android.content.SharedPreferences
-import androidx.security.crypto.EncryptedSharedPreferences
-import androidx.security.crypto.MasterKey
 import com.jobscout.android.model.CandidateProfile
 import com.jobscout.android.model.QABankEntry
 import com.jobscout.android.model.ScannerConfig
@@ -22,22 +20,8 @@ class ConfigRepository(private val context: Context) {
     private val configFile = File(context.filesDir, "scanner_config.json")
     private val profileFile = File(context.filesDir, "candidate_profile.json")
 
-    private val secretsPrefs: SharedPreferences by lazy {
-        try {
-            val masterKey = MasterKey.Builder(context)
-                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-                .build()
-            EncryptedSharedPreferences.create(
-                context,
-                "job_scout_secrets",
-                masterKey,
-                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-            )
-        } catch (_: Exception) {
-            context.getSharedPreferences("job_scout_secrets_fallback", Context.MODE_PRIVATE)
-        }
-    }
+    /** Keystore-backed; never falls back to plaintext. See [SecretStore]. */
+    private val secrets: SecretStore by lazy { SecretStore(context) }
 
     fun loadConfig(): ScannerConfig {
         if (!configFile.exists()) {
@@ -80,18 +64,33 @@ class ConfigRepository(private val context: Context) {
 
     // --- Extensible API Key Store ---
 
-    fun getApiKey(keyName: String): String =
-        secretsPrefs.getString(keyName, "")?.trim() ?: ""
+    fun getApiKey(keyName: String): String = secrets.get(keyName)
 
+    /**
+     * Stores the key encrypted, or removes it when [value] is blank.
+     * @throws SecretStoreException if it can't be stored securely; nothing is written then.
+     */
+    @Throws(SecretStoreException::class)
     fun setApiKey(keyName: String, value: String) {
-        val cleaned = value.trim()
-        secretsPrefs.edit().apply {
-            if (cleaned.isEmpty()) remove(keyName) else putString(keyName, cleaned)
-        }.apply()
+        secrets.put(keyName, value)
     }
 
-    fun listStoredKeyNames(): List<String> =
-        secretsPrefs.all.keys.sorted()
+    fun listStoredKeyNames(): List<String> = secrets.names()
+
+    /**
+     * A one-off message for the user when saved API keys are unusable, or null when all is well.
+     * Calling it clears the "keys were lost" flag so the message is shown once.
+     */
+    fun takeSecretStorageWarning(): String? {
+        secrets.unavailableReason?.let {
+            return "Secure key storage failed on this device, so API keys can't be saved ($it)."
+        }
+        if (secrets.needsReentry) {
+            secrets.acknowledgeReentry()
+            return "Recovering saved API keys failed on this device, so they were removed. Please re-enter them in Settings."
+        }
+        return null
+    }
 
     private val appPrefs: SharedPreferences by lazy {
         context.getSharedPreferences("job_scout_app_prefs", Context.MODE_PRIVATE)

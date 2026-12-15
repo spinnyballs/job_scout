@@ -8,7 +8,7 @@ Standalone native Kotlin + Jetpack Compose Android app for **Job Scout** — foc
 - **Employer Guardrails & Rule Scoring (`ScoringEngine.kt`)**: Hard-blocks your blocked employers/subsidiaries and scores roles 0–100 using your `scanner_config.json` rules.
 - **Extensible AI Providers (`LlmProviders.kt`)**:
   - Built-in support for **DeepSeek**, **Google Gemini**, **OpenAI-Compatible** (OpenAI / OpenRouter / Groq / Ollama), and **Anthropic Claude**.
-  - **Add Provider** button in Settings to add future OpenAI-compatible endpoints & custom API keys (stored in `EncryptedSharedPreferences`).
+  - **Add Provider** button in Settings to add future OpenAI-compatible endpoints & custom API keys (encrypted with an Android Keystore key, kept out of backups).
 - **Pre-seeded Profile & Q&A Bank**: Bundled in `app/src/main/assets/` (`candidate_profile.json`, `scanner_config.json`, `qa_bank_defaults.json`).
 - **On-Device A4 PDF Export (`WebViewPdfRenderer.kt`)**: Renders tailored CV and Cover Letter HTML into A4 PDFs and opens/shares them via Android's PDF viewer or upload picker.
 

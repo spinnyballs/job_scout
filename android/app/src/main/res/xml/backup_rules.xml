@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Auto Backup rules for Android 6-11 (API 23-30). Android 12+ uses data_extraction_rules.xml.
+     API keys are encrypted with a device-bound Android Keystore key, so a backed-up copy could
+     never be decrypted on another phone. Keep every secrets file out of backups; keys have to
+     be re-entered after a restore. Jobs, profile and settings are still backed up. -->
+<full-backup-content>
+    <exclude domain="sharedpref" path="job_scout_secrets_v2.xml" />
+    <exclude domain="sharedpref" path="job_scout_secrets.xml" />
+    <exclude domain="sharedpref" path="job_scout_secrets_fallback.xml" />
+</full-backup-content>
