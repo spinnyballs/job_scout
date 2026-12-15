@@ -30,6 +30,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.jobscout.android.ui.AddJobRequest
+import com.jobscout.android.ui.ActivityStrip
 import androidx.core.content.ContextCompat
 import com.jobscout.android.ui.JobDetailScreen
 import com.jobscout.android.ui.JobsScreen
@@ -115,7 +117,8 @@ private fun JobScoutApp(vm: MainViewModel) {
     val toastMessage by vm.toastMessage.collectAsState()
     val tailorQueue by vm.tailorQueue.collectAsState()
     val activeTailorId by vm.activeTailorId.collectAsState()
-    val undoLabel by vm.undoLabel.collectAsState()
+    val undoOffer by vm.undoOffer.collectAsState()
+    val tailorProgress by vm.tailorProgress.collectAsState()
     val desktopSyncUrl by vm.desktopSyncUrl.collectAsState()
     val lastSyncSummary by vm.lastSyncSummary.collectAsState()
     val desktopPaired by vm.desktopPaired.collectAsState()
@@ -166,48 +169,75 @@ private fun JobScoutApp(vm: MainViewModel) {
         }
     }
 
-    LaunchedEffect(undoLabel) {
-        undoLabel?.let { label ->
+    LaunchedEffect(undoOffer) {
+        undoOffer?.let { offer ->
             val result = snackbarHostState.showSnackbar(
-                message = label,
+                message = offer.label,
                 actionLabel = "Undo",
-                duration = SnackbarDuration.Short
+                duration = SnackbarDuration.Long
             )
             if (result == SnackbarResult.ActionPerformed) {
                 vm.undoLastSwipe()
             } else {
-                vm.clearUndo()
+                vm.clearUndo(offer)
             }
         }
     }
 
+    val waitingCount = tailorQueue.count { it != activeTailorId }
+    val activityStrip = @Composable {
+        ActivityStrip(
+            busyMessage = busyMessage,
+            onCancelBusy = { vm.cancelBusyWork() },
+            tailorProgress = tailorProgress,
+            queuedCount = waitingCount,
+            onStopTailor = { vm.stopTailor(it) },
+            onOpenJob = { id ->
+                // Already on that job's page: nothing to open.
+                if (selectedJob?.id != id) {
+                    jobs.firstOrNull { it.id == id }?.let { vm.selectJob(it) } ?: vm.selectJobById(id)
+                }
+            }
+        )
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         if (selectedJob != null) {
+            val job = selectedJob!!
+            val waiting = tailorQueue.filter { it != activeTailorId }
             JobDetailScreen(
-                job = selectedJob!!,
+                job = job,
                 snackbarHostState = snackbarHostState,
+                tailorProgress = tailorProgress?.takeIf { it.jobId == job.id },
+                queuePosition = waiting.indexOf(job.id) + 1,
                 onBack = { vm.selectJob(null) },
                 onProbeSalary = { vm.probeSalary(it) },
                 onAnalyzeFit = { vm.analyzeFit(it) },
                 onTailorAndPdf = { id, angle -> vm.tailorAndRenderPdf(id, angle) },
                 onRenderSavedPdfs = { vm.renderPdfsFromSavedPackage(it) },
                 onOpenPdf = { vm.sharePdf(it) },
-                onStatusChange = { id, status -> vm.updateStatus(id, status) }
+                onStatusChange = { j, status -> vm.changeStatus(j, status) },
+                onStopTailor = { vm.stopTailor(it) },
+                onResetTailored = { vm.resetTailoredToShortlisted(it) },
+                activityStrip = activityStrip
             )
         } else {
             Scaffold(
                 topBar = {
-                    TopAppBar(
-                        title = {
-                            Text(
-                                when (currentTab) {
-                                    0 -> "Job Scout"
-                                    1 -> "My Profile"
-                                    else -> "Settings & AI"
-                                }
-                            )
-                        }
-                    )
+                    Column {
+                        TopAppBar(
+                            title = {
+                                Text(
+                                    when (currentTab) {
+                                        0 -> "Job Scout"
+                                        1 -> "My profile"
+                                        else -> "Settings & AI"
+                                    }
+                                )
+                            }
+                        )
+                        activityStrip()
+                    }
                 },
                 bottomBar = {
                     NavigationBar {
@@ -242,33 +272,34 @@ private fun JobScoutApp(vm: MainViewModel) {
                             statusFilter = statusFilter,
                             tailorQueue = tailorQueue,
                             activeTailorId = activeTailorId,
+                            tailorProgress = tailorProgress,
                             pendingPastePrefill = pendingPastePrefill,
                             onConsumePastePrefill = { vm.clearPasteJdPrefill() },
                             onSearchChange = { vm.setSearchText(it) },
                             onStatusFilterChange = { vm.setStatusFilter(it) },
                             onRunScan = { vm.runScan() },
-                            onImportUrl = { url, probeSalary, andTailor, extraAngle ->
-                                vm.importJobUrl(
-                                    rawUrl = url,
-                                    probeSalary = probeSalary,
-                                    andTailor = andTailor,
-                                    extraAngle = extraAngle
-                                )
-                            },
-                            onImportPastedJob = { jd, title, company, loc, wt, sal, url, qs, useAi, andTailor, extraAngle ->
-                                vm.importPastedJob(
-                                    descriptionText = jd,
-                                    title = title,
-                                    company = company,
-                                    location = loc,
-                                    workType = wt,
-                                    salaryLabel = sal,
-                                    url = url,
-                                    screeningQuestionsRaw = qs,
-                                    useAiExtract = useAi,
-                                    andTailor = andTailor,
-                                    extraAngle = extraAngle
-                                )
+                            onAddJob = { request ->
+                                when (request) {
+                                    is AddJobRequest.SeekLink -> vm.importJobUrl(
+                                        rawUrl = request.reference,
+                                        probeSalary = request.estimateSalary,
+                                        andTailor = request.andTailor,
+                                        extraAngle = request.tailoringHint
+                                    )
+                                    is AddJobRequest.PastedAd -> vm.importPastedJob(
+                                        descriptionText = request.text,
+                                        title = request.title,
+                                        company = request.company,
+                                        location = request.location,
+                                        workType = request.workType,
+                                        salaryLabel = request.salary,
+                                        url = request.url,
+                                        screeningQuestionsRaw = request.screeningQuestions,
+                                        useAiExtract = request.useAi,
+                                        andTailor = request.andTailor,
+                                        extraAngle = request.tailoringHint
+                                    )
+                                }
                             },
                             onSelectJob = { vm.selectJob(it) },
                             onSwipeStatus = { job, status -> vm.swipeStatusChange(job, status) },
@@ -280,6 +311,7 @@ private fun JobScoutApp(vm: MainViewModel) {
                             profile = profile,
                             auditSuggestions = profileAudit,
                             onSaveProfile = { vm.saveProfile(it) },
+                            onDeleteFromProfile = { updated, label -> vm.deleteFromProfile(updated, label) },
                             onRunAiAudit = { vm.auditProfileWithAi() }
                         )
                         else -> SettingsScreen(
@@ -301,26 +333,6 @@ private fun JobScoutApp(vm: MainViewModel) {
                             onRemoveBlockedCompany = { vm.removeBlockedCompany(it) },
                             onRescoreAll = { vm.rescoreAllJobs() }
                         )
-                    }
-                }
-            }
-        }
-
-        if (busyMessage != null) {
-            Surface(
-                color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.45f),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Card {
-                        Column(
-                            modifier = Modifier.padding(24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            CircularProgressIndicator()
-                            Spacer(Modifier.height(12.dp))
-                            Text(busyMessage ?: "", style = MaterialTheme.typography.bodyMedium)
-                        }
                     }
                 }
             }

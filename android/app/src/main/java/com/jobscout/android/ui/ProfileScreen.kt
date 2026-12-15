@@ -26,6 +26,7 @@ fun ProfileScreen(
     profile: CandidateProfile,
     auditSuggestions: ProfileAuditSuggestions?,
     onSaveProfile: (CandidateProfile) -> Unit,
+    onDeleteFromProfile: (CandidateProfile, String) -> Unit,
     onRunAiAudit: () -> Unit
 ) {
     var headline by rememberSaveable(profile) { mutableStateOf(profile.headline) }
@@ -260,7 +261,10 @@ fun ProfileScreen(
                             Icon(Icons.Default.Edit, contentDescription = "Edit Project")
                         }
                         IconButton(onClick = {
-                            onSaveProfile(profile.copy(projects = profile.projects.filterIndexed { i, _ -> i != idx }))
+                            onDeleteFromProfile(
+                                profile.copy(projects = profile.projects.filterIndexed { i, _ -> i != idx }),
+                                "Deleted project \"${proj.name}\""
+                            )
                         }) {
                             Icon(Icons.Default.Delete, contentDescription = "Delete Project")
                         }
@@ -299,7 +303,7 @@ fun ProfileScreen(
                         }
                         IconButton(onClick = {
                             val updated = profile.skills.toMutableMap().apply { remove(cat) }
-                            onSaveProfile(profile.copy(skills = updated))
+                            onDeleteFromProfile(profile.copy(skills = updated), "Deleted skill group \"$cat\"")
                         }) {
                             Icon(Icons.Default.Delete, contentDescription = "Delete Category")
                         }
@@ -350,7 +354,10 @@ fun ProfileScreen(
                             Icon(Icons.Default.Edit, contentDescription = "Edit Role")
                         }
                         IconButton(onClick = {
-                            onSaveProfile(profile.copy(experiences = profile.experiences.filterIndexed { i, _ -> i != idx }))
+                            onDeleteFromProfile(
+                                profile.copy(experiences = profile.experiences.filterIndexed { i, _ -> i != idx }),
+                                "Deleted role \"${exp.role}\""
+                            )
                         }) {
                             Icon(Icons.Default.Delete, contentDescription = "Delete Role")
                         }

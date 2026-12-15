@@ -11,13 +11,13 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AddLink
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.DoneAll
-import androidx.compose.material.icons.filled.PostAdd
+import androidx.compose.material.icons.filled.HourglassTop
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
@@ -29,6 +29,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -49,25 +52,13 @@ fun JobsScreen(
     statusFilter: String?,
     tailorQueue: Set<Long>,
     activeTailorId: Long?,
+    tailorProgress: TailorProgress? = null,
     pendingPastePrefill: ManualPastePrefill? = null,
     onConsumePastePrefill: () -> Unit = {},
     onSearchChange: (String) -> Unit,
     onStatusFilterChange: (String?) -> Unit,
     onRunScan: () -> Unit,
-    onImportUrl: (url: String, probeSalary: Boolean, andTailor: Boolean, extraAngle: String) -> Unit,
-    onImportPastedJob: (
-        descriptionText: String,
-        title: String,
-        company: String,
-        location: String,
-        workType: String,
-        salaryLabel: String,
-        url: String,
-        screeningQuestionsRaw: String,
-        useAiExtract: Boolean,
-        andTailor: Boolean,
-        extraAngle: String
-    ) -> Unit,
+    onAddJob: (AddJobRequest) -> Unit,
     onSelectJob: (JobRecord) -> Unit,
     onSwipeStatus: (JobRecord, JobStatus) -> Unit,
     onEnqueueTailor: (Long) -> Unit,
@@ -76,58 +67,24 @@ fun JobsScreen(
     // leaving composition (opening a job's detail page, switching tabs).
     listState: LazyListState = rememberLazyListState()
 ) {
-    var showImportDialog by rememberSaveable { mutableStateOf(false) }
-    var importModeTab by rememberSaveable { mutableIntStateOf(0) } // 0 = SEEK Link, 1 = Paste JD
-    var urlText by rememberSaveable { mutableStateOf("") }
-    var seekProbeSalary by rememberSaveable { mutableStateOf(true) }
-    var pasteJdText by rememberSaveable { mutableStateOf("") }
-    var pasteTitle by rememberSaveable { mutableStateOf("") }
-    var pasteCompany by rememberSaveable { mutableStateOf("") }
-    var pasteLocation by rememberSaveable { mutableStateOf("") }
-    var pasteSalary by rememberSaveable { mutableStateOf("") }
-    var pasteWorkType by rememberSaveable { mutableStateOf("") }
-    var pasteUrl by rememberSaveable { mutableStateOf("") }
-    var pasteQuestions by rememberSaveable { mutableStateOf("") }
-    var pasteUseAi by rememberSaveable { mutableStateOf(true) }
-    var importExtraAngle by rememberSaveable { mutableStateOf("") }
-    var showMorePasteFields by rememberSaveable { mutableStateOf(false) }
+    var showAddSheet by rememberSaveable { mutableStateOf(false) }
+    var addSheetText by rememberSaveable { mutableStateOf("") }
+    var addSheetUrl by rememberSaveable { mutableStateOf("") }
     var pendingResetJob by remember { mutableStateOf<JobRecord?>(null) }
 
     LaunchedEffect(pendingPastePrefill) {
         pendingPastePrefill?.let { prefill ->
-            importModeTab = 1
-            pasteJdText = prefill.jdText
-            pasteUrl = prefill.url
-            pasteTitle = ""
-            pasteCompany = ""
-            pasteLocation = ""
-            pasteSalary = ""
-            pasteWorkType = ""
-            pasteQuestions = ""
-            importExtraAngle = ""
-            showMorePasteFields = prefill.url.isNotBlank()
-            showImportDialog = true
+            addSheetText = prefill.jdText
+            addSheetUrl = prefill.url
+            showAddSheet = true
             onConsumePastePrefill()
         }
     }
 
-    fun openImportModal(mode: Int) {
-        importModeTab = mode
-        if (mode == 0) {
-            urlText = ""
-        } else {
-            pasteJdText = ""
-            pasteTitle = ""
-            pasteCompany = ""
-            pasteLocation = ""
-            pasteSalary = ""
-            pasteWorkType = ""
-            pasteUrl = ""
-            pasteQuestions = ""
-            showMorePasteFields = false
-        }
-        importExtraAngle = ""
-        showImportDialog = true
+    fun openAddSheet() {
+        addSheetText = ""
+        addSheetUrl = ""
+        showAddSheet = true
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -143,15 +100,17 @@ fun JobsScreen(
                 value = searchText,
                 onValueChange = onSearchChange,
                 modifier = Modifier.weight(1f),
-                placeholder = { Text("Search...") },
+                placeholder = { Text("Search") },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                 singleLine = true
             )
-            FilledTonalIconButton(onClick = { openImportModal(0) }) {
-                Icon(Icons.Default.AddLink, contentDescription = "Import SEEK URL")
-            }
-            FilledTonalIconButton(onClick = { openImportModal(1) }) {
-                Icon(Icons.Default.PostAdd, contentDescription = "Paste JD (Other Sites)")
+            FilledTonalButton(
+                onClick = { openAddSheet() },
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+            ) {
+                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Add")
             }
             Button(
                 onClick = onRunScan,
@@ -220,7 +179,7 @@ fun JobsScreen(
                     Text("No jobs in this view", style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        "Tap Scan to fetch SEEK NZ roles, the link icon for a SEEK URL, or the paste icon for LinkedIn / Indeed / company JDs.",
+                        "Tap Scan to fetch new SEEK roles, or Add to bring in a SEEK link or a job ad from any other site.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -233,11 +192,13 @@ fun JobsScreen(
                 contentPadding = PaddingValues(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                val waiting = tailorQueue.filter { it != activeTailorId }
                 items(jobs, key = { "${statusFilter ?: "all"}_${it.id}" }) { job ->
                     SwipeableJobItem(
                         job = job,
-                        isActiveTailoring = job.id == activeTailorId,
-                        isQueuedTailoring = job.id in tailorQueue && job.id != activeTailorId,
+                        activeProgress = tailorProgress?.takeIf { it.jobId == job.id },
+                        isActiveTailoring = job.id == activeTailorId || tailorProgress?.jobId == job.id,
+                        queuePosition = waiting.indexOf(job.id) + 1,
                         onClick = { onSelectJob(job) },
                         onSwipeStatus = { newStatus -> onSwipeStatus(job, newStatus) },
                         onEnqueueTailor = { onEnqueueTailor(job.id) },
@@ -248,196 +209,14 @@ fun JobsScreen(
         }
     }
 
-    if (showImportDialog) {
-        val canSubmit = if (importModeTab == 0) urlText.isNotBlank() else pasteJdText.trim().length >= 20
-
-        fun submitImport(andTailor: Boolean) {
-            if (!canSubmit) return
-            if (importModeTab == 0) {
-                onImportUrl(urlText, seekProbeSalary, andTailor, importExtraAngle)
-            } else {
-                onImportPastedJob(
-                    pasteJdText,
-                    pasteTitle,
-                    pasteCompany,
-                    pasteLocation,
-                    pasteWorkType,
-                    pasteSalary,
-                    pasteUrl,
-                    pasteQuestions,
-                    pasteUseAi,
-                    andTailor,
-                    importExtraAngle
-                )
-            }
-            showImportDialog = false
-        }
-
-        AlertDialog(
-            onDismissRequest = { showImportDialog = false },
-            title = { Text("Add Job to Job Scout") },
-            text = {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 460.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    TabRow(selectedTabIndex = importModeTab) {
-                        Tab(
-                            selected = importModeTab == 0,
-                            onClick = { importModeTab = 0 },
-                            text = { Text("SEEK Link") }
-                        )
-                        Tab(
-                            selected = importModeTab == 1,
-                            onClick = { importModeTab = 1 },
-                            text = { Text("Paste JD (Other)") }
-                        )
-                    }
-
-                    if (importModeTab == 0) {
-                        Text(
-                            "Paste any SEEK NZ/AU job URL or numeric ID (or Share directly from SEEK/Chrome).",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        OutlinedTextField(
-                            value = urlText,
-                            onValueChange = { urlText = it },
-                            label = { Text("SEEK Job URL or ID") },
-                            placeholder = { Text("https://www.seek.co.nz/job/...") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.clickable { seekProbeSalary = !seekProbeSalary }
-                        ) {
-                            Checkbox(checked = seekProbeSalary, onCheckedChange = { seekProbeSalary = it })
-                            Text("Estimate hidden SEEK salary band", style = MaterialTheme.typography.bodySmall)
-                        }
-                    } else {
-                        Text(
-                            "Paste any JD from LinkedIn, Indeed, Trade Me, or company sites. Blank Title/Company/Location/Salary will be auto-extracted.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        OutlinedTextField(
-                            value = pasteJdText,
-                            onValueChange = { pasteJdText = it },
-                            label = { Text("Job Description *") },
-                            placeholder = { Text("Paste the full job ad / description here...") },
-                            minLines = 4,
-                            maxLines = 8,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(
-                                value = pasteTitle,
-                                onValueChange = { pasteTitle = it },
-                                label = { Text("Title (opt.)") },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f)
-                            )
-                            OutlinedTextField(
-                                value = pasteCompany,
-                                onValueChange = { pasteCompany = it },
-                                label = { Text("Company (opt.)") },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                        TextButton(
-                            onClick = { showMorePasteFields = !showMorePasteFields },
-                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
-                        ) {
-                            Text(
-                                if (showMorePasteFields) "Hide optional fields ▲"
-                                else "Location, Salary, URL & Questions ▼"
-                            )
-                        }
-                        if (showMorePasteFields) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedTextField(
-                                    value = pasteLocation,
-                                    onValueChange = { pasteLocation = it },
-                                    label = { Text("Location") },
-                                    placeholder = { Text("Auckland") },
-                                    singleLine = true,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                OutlinedTextField(
-                                    value = pasteSalary,
-                                    onValueChange = { pasteSalary = it },
-                                    label = { Text("Salary") },
-                                    placeholder = { Text("$90k-$110k") },
-                                    singleLine = true,
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                            OutlinedTextField(
-                                value = pasteWorkType,
-                                onValueChange = { pasteWorkType = it },
-                                label = { Text("Work Type (opt.)") },
-                                placeholder = { Text("Full time") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            OutlinedTextField(
-                                value = pasteUrl,
-                                onValueChange = { pasteUrl = it },
-                                label = { Text("Posting URL (opt.)") },
-                                placeholder = { Text("https://www.linkedin.com/jobs/...") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            OutlinedTextField(
-                                value = pasteQuestions,
-                                onValueChange = { pasteQuestions = it },
-                                label = { Text("Screening Questions (one/line)") },
-                                minLines = 2,
-                                maxLines = 4,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.clickable { pasteUseAi = !pasteUseAi }
-                        ) {
-                            Checkbox(checked = pasteUseAi, onCheckedChange = { pasteUseAi = it })
-                            Text(
-                                "Auto-extract missing fields with AI (parser fallback)",
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        }
-                    }
-
-                    OutlinedTextField(
-                        value = importExtraAngle,
-                        onValueChange = { importExtraAngle = it },
-                        label = { Text("Tailoring Positioning Hint (opt.)") },
-                        placeholder = { Text("e.g., Emphasize PCB bring-up & embedded C") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            },
-            confirmButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedButton(
-                        onClick = { submitImport(false) },
-                        enabled = canSubmit
-                    ) { Text("Import") }
-                    Button(
-                        onClick = { submitImport(true) },
-                        enabled = canSubmit
-                    ) { Text("Import & Tailor") }
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showImportDialog = false }) { Text("Cancel") }
+    if (showAddSheet) {
+        AddJobSheet(
+            initialText = addSheetText,
+            initialUrl = addSheetUrl,
+            onDismiss = { showAddSheet = false },
+            onSubmit = { request ->
+                showAddSheet = false
+                onAddJob(request)
             }
         )
     }
@@ -445,20 +224,20 @@ fun JobsScreen(
     pendingResetJob?.let { targetJob ->
         AlertDialog(
             onDismissRequest = { pendingResetJob = null },
-            title = { Text("Reset Tailored Package?") },
+            title = { Text("Delete tailored documents?") },
             text = {
                 Text(
-                    "Move \"${targetJob.title}\" back to Shortlisted and delete all generated CV & Cover Letter PDFs?"
+                    "This deletes the tailored text and both PDFs for \"${targetJob.title}\" and moves it back to Shortlisted. Making them again uses another AI call."
                 )
             },
             confirmButton = {
-                Button(
+                TextButton(
                     onClick = {
                         onResetTailored(targetJob.id)
                         pendingResetJob = null
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                ) { Text("Reset & Delete PDFs") }
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                ) { Text("Delete") }
             },
             dismissButton = {
                 TextButton(onClick = { pendingResetJob = null }) { Text("Cancel") }
@@ -467,18 +246,21 @@ fun JobsScreen(
     }
 }
 
+/** A swipe on a job card. Each one also appears as a button and a TalkBack action. */
 private data class SwipeSpec(
     val label: String,
     val icon: ImageVector,
-    val color: Color
+    val color: Color,
+    val run: () -> Unit
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SwipeableJobItem(
     job: JobRecord,
+    activeProgress: TailorProgress?,
     isActiveTailoring: Boolean,
-    isQueuedTailoring: Boolean,
+    queuePosition: Int,
     onClick: () -> Unit,
     onSwipeStatus: (JobStatus) -> Unit,
     onEnqueueTailor: () -> Unit,
@@ -488,29 +270,33 @@ private fun SwipeableJobItem(
     // filter, so the "All" view never moves a job backwards.
     val status = job.status
     val swipe = JobScoutTheme.colors
+    val currentOnSwipeStatus by rememberUpdatedState(onSwipeStatus)
+    val currentOnEnqueueTailor by rememberUpdatedState(onEnqueueTailor)
+    val currentOnRequestResetTailored by rememberUpdatedState(onRequestResetTailored)
+    val tailorBusy = isActiveTailoring || queuePosition > 0
+
     val startSpec: SwipeSpec?
     val endSpec: SwipeSpec?
-
     when (status) {
         JobStatus.DISCOVERED -> {
-            startSpec = SwipeSpec("Shortlist", Icons.Default.Star, swipe.swipeForward)
-            endSpec = SwipeSpec("Skip", Icons.Default.Close, swipe.swipeDismiss)
+            startSpec = SwipeSpec("Shortlist", Icons.Default.Star, swipe.swipeForward) { currentOnSwipeStatus(JobStatus.SHORTLISTED) }
+            endSpec = SwipeSpec("Skip", Icons.Default.Close, swipe.swipeDismiss) { currentOnSwipeStatus(JobStatus.SKIPPED) }
         }
         JobStatus.SHORTLISTED -> {
-            startSpec = SwipeSpec("Queue tailoring", Icons.Default.AutoAwesome, swipe.swipeProgress)
-            endSpec = SwipeSpec("Skip", Icons.Default.Close, swipe.swipeDismiss)
+            startSpec = if (tailorBusy) null else SwipeSpec("Tailor", Icons.Default.AutoAwesome, swipe.swipeProgress) { currentOnEnqueueTailor() }
+            endSpec = SwipeSpec("Skip", Icons.Default.Close, swipe.swipeDismiss) { currentOnSwipeStatus(JobStatus.SKIPPED) }
         }
         JobStatus.TAILORED -> {
-            startSpec = SwipeSpec("Applied", Icons.Default.DoneAll, swipe.swipeForward)
-            endSpec = SwipeSpec("Reset PDFs", Icons.Default.DeleteSweep, swipe.swipeCaution)
+            startSpec = SwipeSpec("Mark applied", Icons.Default.DoneAll, swipe.swipeForward) { currentOnSwipeStatus(JobStatus.APPLIED) }
+            endSpec = if (tailorBusy) null else SwipeSpec("Reset PDFs", Icons.Default.DeleteSweep, swipe.swipeCaution) { currentOnRequestResetTailored() }
         }
         JobStatus.APPLIED -> {
-            startSpec = SwipeSpec("Interview", Icons.Default.Check, swipe.swipeProgress)
-            endSpec = SwipeSpec("No reply", Icons.Default.Close, swipe.swipeNeutral)
+            startSpec = SwipeSpec("Interview", Icons.Default.Check, swipe.swipeProgress) { currentOnSwipeStatus(JobStatus.INTERVIEW) }
+            endSpec = SwipeSpec("No reply", Icons.Default.Close, swipe.swipeNeutral) { currentOnSwipeStatus(JobStatus.NO_REPLY) }
         }
         JobStatus.INTERVIEW -> {
             startSpec = null
-            endSpec = SwipeSpec("Rejected", Icons.Default.Close, swipe.swipeDismiss)
+            endSpec = SwipeSpec("Not selected", Icons.Default.Close, swipe.swipeDismiss) { currentOnSwipeStatus(JobStatus.REJECTED) }
         }
         else -> {
             startSpec = null
@@ -518,46 +304,33 @@ private fun SwipeableJobItem(
         }
     }
 
-    if (startSpec == null && endSpec == null) {
+    val card = @Composable {
         JobCard(
             job = job,
+            activeProgress = activeProgress,
             isActiveTailoring = isActiveTailoring,
-            isQueuedTailoring = isQueuedTailoring,
+            queuePosition = queuePosition,
+            primaryAction = startSpec,
+            secondaryAction = endSpec,
             onClick = onClick
         )
+    }
+
+    if (startSpec == null && endSpec == null) {
+        card()
         return
     }
 
-    val currentStatus by rememberUpdatedState(status)
-    val currentOnSwipeStatus by rememberUpdatedState(onSwipeStatus)
-    val currentOnEnqueueTailor by rememberUpdatedState(onEnqueueTailor)
-    val currentOnRequestResetTailored by rememberUpdatedState(onRequestResetTailored)
-
+    val currentStart by rememberUpdatedState(startSpec)
+    val currentEnd by rememberUpdatedState(endSpec)
     val dismissState = rememberSwipeToDismissBoxState(
         confirmValueChange = { value ->
             when (value) {
-                SwipeToDismissBoxValue.StartToEnd -> {
-                    when (currentStatus) {
-                        JobStatus.DISCOVERED -> currentOnSwipeStatus(JobStatus.SHORTLISTED)
-                        JobStatus.SHORTLISTED -> currentOnEnqueueTailor()
-                        JobStatus.TAILORED -> currentOnSwipeStatus(JobStatus.APPLIED)
-                        JobStatus.APPLIED -> currentOnSwipeStatus(JobStatus.INTERVIEW)
-                        else -> Unit
-                    }
-                    false
-                }
-                SwipeToDismissBoxValue.EndToStart -> {
-                    when (currentStatus) {
-                        JobStatus.DISCOVERED, JobStatus.SHORTLISTED -> currentOnSwipeStatus(JobStatus.SKIPPED)
-                        JobStatus.TAILORED -> currentOnRequestResetTailored()
-                        JobStatus.APPLIED -> currentOnSwipeStatus(JobStatus.NO_REPLY)
-                        JobStatus.INTERVIEW -> currentOnSwipeStatus(JobStatus.REJECTED)
-                        else -> Unit
-                    }
-                    false
-                }
-                SwipeToDismissBoxValue.Settled -> false
+                SwipeToDismissBoxValue.StartToEnd -> currentStart?.run?.invoke()
+                SwipeToDismissBoxValue.EndToStart -> currentEnd?.run?.invoke()
+                SwipeToDismissBoxValue.Settled -> Unit
             }
+            false
         }
     )
 
@@ -603,20 +376,18 @@ private fun SwipeableJobItem(
             }
         }
     ) {
-        JobCard(
-            job = job,
-            isActiveTailoring = isActiveTailoring,
-            isQueuedTailoring = isQueuedTailoring,
-            onClick = onClick
-        )
+        card()
     }
 }
 
 @Composable
 private fun JobCard(
     job: JobRecord,
+    activeProgress: TailorProgress?,
     isActiveTailoring: Boolean,
-    isQueuedTailoring: Boolean,
+    queuePosition: Int,
+    primaryAction: SwipeSpec?,
+    secondaryAction: SwipeSpec?,
     onClick: () -> Unit
 ) {
     val scoreTint = scoreColor(job.score)
@@ -630,10 +401,17 @@ private fun JobCard(
         job.location.takeIf { it.isNotBlank() }
     ).joinToString(" · ").ifBlank { "Details pending" }
 
+    val swipeActions = listOfNotNull(primaryAction, secondaryAction)
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
+            .clickable(onClickLabel = "Open job", onClick = onClick)
+            .semantics {
+                // The same actions as the swipes, for TalkBack and switch access.
+                customActions = swipeActions.map { action ->
+                    CustomAccessibilityAction(action.label) { action.run(); true }
+                }
+            },
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
@@ -725,30 +503,7 @@ private fun JobCard(
                             )
                         }
                     }
-                    if (isActiveTailoring) {
-                        AssistChip(
-                            onClick = onClick,
-                            leadingIcon = {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(14.dp),
-                                    strokeWidth = 2.dp
-                                )
-                            },
-                            label = { Text("Tailoring…") }
-                        )
-                    } else if (isQueuedTailoring) {
-                        AssistChip(
-                            onClick = onClick,
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Default.AutoAwesome,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                            },
-                            label = { Text("Queued") }
-                        )
-                    } else if (job.cvPdfPath != null) {
+                    if (!isActiveTailoring && queuePosition == 0 && job.cvPdfPath != null) {
                         AssistChip(
                             onClick = onClick,
                             leadingIcon = {
@@ -773,6 +528,48 @@ private fun JobCard(
                             color = stage.content,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                         )
+                    }
+                }
+            }
+            if (activeProgress != null) {
+                Spacer(Modifier.height(10.dp))
+                GenerationProgress(progress = activeProgress)
+            } else if (isActiveTailoring) {
+                Spacer(Modifier.height(10.dp))
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            } else if (queuePosition > 0) {
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Default.HourglassTop,
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        "Waiting to tailor (${ordinal(queuePosition)} in line)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            if (swipeActions.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    secondaryAction?.let { action ->
+                        TextButton(onClick = action.run) { Text(action.label) }
+                    }
+                    primaryAction?.let { action ->
+                        FilledTonalButton(onClick = action.run) {
+                            Icon(action.icon, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(action.label)
+                        }
                     }
                 }
             }

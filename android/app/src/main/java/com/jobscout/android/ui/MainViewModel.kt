@@ -33,17 +33,23 @@ import com.jobscout.android.network.DesktopNotPairedException
 import com.jobscout.android.network.LlmProviderRegistry
 import com.jobscout.android.network.SeekClient
 import com.jobscout.android.network.SyncClient
+import com.jobscout.android.domain.TailorStep
 import com.jobscout.android.work.ScanWorker
 import com.jobscout.android.work.TailorWorker
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -94,6 +100,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _busyMessage = MutableStateFlow<String?>(null)
     val busyMessage: StateFlow<String?> = _busyMessage.asStateFlow()
 
+    /** The long task behind [busyMessage]. Only one runs at a time, and the person can cancel it. */
+    private var busyWork: Job? = null
+
+    private fun launchBusy(block: suspend CoroutineScope.() -> Unit) {
+        if (busyWork?.isActive == true) {
+            val current = _busyMessage.value ?: "the current task"
+            _toastMessage.value = "Still working on: $current"
+            return
+        }
+        busyWork = viewModelScope.launch(block = block)
+    }
+
+    fun cancelBusyWork() {
+        val work = busyWork?.takeIf { it.isActive } ?: return
+        work.cancel()
+        _busyMessage.value = null
+        _toastMessage.value = "Cancelled"
+    }
+
     private val _toastMessage = MutableStateFlow<String?>(null)
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
 
@@ -115,8 +140,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _activeTailorId = MutableStateFlow<Long?>(null)
     val activeTailorId: StateFlow<Long?> = _activeTailorId.asStateFlow()
 
-    private val _undoLabel = MutableStateFlow<String?>(null)
-    val undoLabel: StateFlow<String?> = _undoLabel.asStateFlow()
+    /** Progress reported by the running [TailorWorker] request. */
+    private val _workerTailorProgress = MutableStateFlow<TailorProgress?>(null)
+
+    /** Progress of a PDF rebuild from saved text (no AI call), which runs in this view model. */
+    private val _pdfRebuild = MutableStateFlow<TailorProgress?>(null)
+
+    /** Step-by-step progress of the CV / cover letter work running now, if any. */
+    val tailorProgress: StateFlow<TailorProgress?> =
+        combine(_workerTailorProgress, _pdfRebuild) { worker, rebuild -> worker ?: rebuild }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    private val _undoOffer = MutableStateFlow<UndoOffer?>(null)
+    val undoOffer: StateFlow<UndoOffer?> = _undoOffer.asStateFlow()
 
     private val _pendingPastePrefill = MutableStateFlow<ManualPastePrefill?>(null)
     val pendingPastePrefill: StateFlow<ManualPastePrefill?> = _pendingPastePrefill.asStateFlow()
@@ -181,8 +217,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val queuedNow = justQueued - pendingIds
                 if (queuedNow != justQueued) tailorJustQueued.value = queuedNow
                 _tailorQueue.value = pendingIds + queuedNow
-                _activeTailorId.value = pending.firstOrNull { it.state == WorkInfo.State.RUNNING }
-                    ?.let { TailorWorker.jobIdOf(it) }
+                val running = pending.firstOrNull { it.state == WorkInfo.State.RUNNING }
+                _activeTailorId.value = running?.let { TailorWorker.jobIdOf(it) }
+                _workerTailorProgress.value = running?.let { info ->
+                    val id = TailorWorker.jobIdOf(info) ?: return@let null
+                    val p = TailorWorker.progressOf(info) ?: return@let null
+                    val job = _selectedJob.value?.takeIf { it.id == id } ?: _jobs.value.firstOrNull { it.id == id }
+                    TailorProgress(
+                        jobId = id,
+                        jobTitle = job?.title.orEmpty(),
+                        company = job?.company.orEmpty(),
+                        step = p.step,
+                        usesAi = true,
+                        startedAtMs = p.startedAtMs,
+                        stepStartedAtMs = p.stageStartedAtMs
+                    )
+                }
 
                 val seen = seenFinished
                 if (seen == null) {
@@ -256,6 +306,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Opens a job's page when only its id is known (e.g. from the progress strip). */
+    fun selectJobById(id: Long) {
+        selectJobLoad?.cancel()
+        selectJobLoad = viewModelScope.launch {
+            onDb { getJob(id) }?.let { _selectedJob.value = it }
+        }
+    }
+
     /** Sets the job shown on the detail screen, cancelling any slower pending [selectJob] load. */
     private fun showJob(job: JobRecord) {
         selectJobLoad?.cancel()
@@ -289,8 +347,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         extraAngle: String = "",
         onImported: ((JobRecord) -> Unit)? = null
     ) {
-        viewModelScope.launch {
-            _busyMessage.value = "Importing SEEK job..."
+        launchBusy {
+            _busyMessage.value = "Importing SEEK job…"
             try {
                 val cfg = _config.value
                 val (boardId, extId) = SeekClient.parseSeekUrlOrId(rawUrl, cfg.defaultBoard)
@@ -327,6 +385,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     "Imported: ${enriched.title}"
                 }
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 _toastMessage.value = "Import failed: ${e.message}"
             } finally {
                 _busyMessage.value = null
@@ -348,13 +407,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         extraAngle: String = "",
         onImported: ((JobRecord) -> Unit)? = null
     ) {
-        viewModelScope.launch {
+        launchBusy {
             val rawJd = descriptionText.trim()
             if (rawJd.length < 20) {
                 _toastMessage.value = "Please paste the job description text (at least a few lines)."
-                return@launch
+                return@launchBusy
             }
-            _busyMessage.value = "Parsing & importing pasted JD..."
+            _busyMessage.value = "Parsing & importing pasted JD…"
             try {
                 val cfg = _config.value
                 val formatted = ManualJobParser.formatPastedJd(rawJd)
@@ -490,6 +549,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     else -> "Imported: $finalTitle · $finalCompany (Score ${breakdown.score})"
                 }
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 _toastMessage.value = "Paste import failed: ${e.message}"
             } finally {
                 _busyMessage.value = null
@@ -511,13 +571,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
     fun probeSalary(jobId: Long) {
-        viewModelScope.launch {
-            val rec = onDb { getJob(jobId) } ?: return@launch
+        launchBusy {
+            val rec = onDb { getJob(jobId) } ?: return@launchBusy
             if (rec.source == "manual") {
                 _toastMessage.value = "Hidden salary probing is only available for SEEK-listed jobs."
-                return@launch
+                return@launchBusy
             }
-            _busyMessage.value = "Estimating hidden SEEK salary..."
+            _busyMessage.value = "Estimating hidden SEEK salary…"
             try {
                 val cfg = _config.value
                 val client = SeekClient(cfg.requestDelayMs)
@@ -534,6 +594,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     "Could not isolate hidden salary band."
                 }
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 _toastMessage.value = "Salary probe failed: ${e.message}"
             } finally {
                 _busyMessage.value = null
@@ -542,9 +603,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun analyzeFit(jobId: Long) {
-        viewModelScope.launch {
-            val rec = onDb { getJob(jobId) } ?: return@launch
-            _busyMessage.value = "Running AI Fit Analysis..."
+        launchBusy {
+            val rec = onDb { getJob(jobId) } ?: return@launchBusy
+            _busyMessage.value = "Running AI Fit Analysis…"
             try {
                 val provider = LlmProviderRegistry.create(_config.value.llm, configRepo)
                 val fit = TailorService.analyzeFit(provider, _profile.value, rec)
@@ -552,6 +613,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 refreshJobs()
                 _toastMessage.value = "Fit: ${fit.fitScore}/100 (${fit.verdict})"
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 _toastMessage.value = "Fit analysis failed: ${e.message}"
             } finally {
                 _busyMessage.value = null
@@ -577,27 +639,68 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         enqueueTailor(jobId, extraAngle)
     }
 
-    fun renderPdfsFromSavedPackage(jobId: Long) {
+    /**
+     * Stops a CV / cover letter job, whether it is running or still waiting in line.
+     * Text the AI already returned has been saved and is kept.
+     */
+    fun stopTailor(jobId: Long) {
+        if (_pdfRebuild.value?.jobId == jobId) {
+            pdfRebuildWork?.cancel()
+            _toastMessage.value = "Stopped"
+            return
+        }
+        if (jobId !in _tailorQueue.value) return
+        val wasRunning = _activeTailorId.value == jobId
+        tailorJustQueued.update { it - jobId }
+        _tailorQueue.value = _tailorQueue.value - jobId
         viewModelScope.launch {
+            runCatching { TailorWorker.stop(getApplication(), jobId) }
+                .onFailure { _toastMessage.value = "Could not stop tailoring: ${it.message}" }
+        }
+        _toastMessage.value = if (wasRunning) "Stopped. Any text the AI already sent is saved." else "Removed from the queue"
+    }
+
+    private var pdfRebuildWork: Job? = null
+
+    /** Rebuilds the PDFs from saved text. Quick and needs no AI call, so it runs here, not in the worker. */
+    fun renderPdfsFromSavedPackage(jobId: Long) {
+        if (pdfRebuildWork?.isActive == true) {
+            _toastMessage.value = "Already building PDFs"
+            return
+        }
+        if (jobId in _tailorQueue.value) {
+            _toastMessage.value = "Already working on this job"
+            return
+        }
+        pdfRebuildWork = viewModelScope.launch {
             val rec = onDb { getJob(jobId) } ?: return@launch
             val payload = rec.tailoredPackage
             if (payload == null) {
                 _toastMessage.value = "No saved tailored text found for this job."
                 return@launch
             }
-            _busyMessage.value = "Building A4 CV & Cover Letter PDFs from saved text..."
-            try {
-                tailorRunner.renderPdfs(
-                    rec = rec,
-                    payload = payload,
-                    modelUsed = rec.tailoredModelUsed ?: "saved"
+            val startedAt = System.currentTimeMillis()
+            fun step(s: TailorStep) {
+                _pdfRebuild.value = TailorProgress(
+                    jobId = rec.id,
+                    jobTitle = rec.title,
+                    company = rec.company,
+                    step = s,
+                    usesAi = false,
+                    startedAtMs = startedAt,
+                    stepStartedAtMs = System.currentTimeMillis()
                 )
+            }
+            step(TailorStep.BUILDING_CV)
+            try {
+                tailorRunner.renderPdfs(rec, payload, rec.tailoredModelUsed ?: "saved") { step(it) }
                 refreshJobs()
                 _toastMessage.value = "Built PDFs to Downloads/JobScout (no AI call used)"
             } catch (e: Exception) {
-                _toastMessage.value = "PDF render failed: ${e.message}"
+                if (e is CancellationException) throw e
+                _toastMessage.value = "PDF build failed: ${e.message}"
             } finally {
-                _busyMessage.value = null
+                _pdfRebuild.value = null
             }
         }
     }
@@ -618,13 +721,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Moves a job to another stage and offers Undo. Used by swipes, card buttons and the detail screen. */
     fun swipeStatusChange(job: JobRecord, newStatus: JobStatus) {
+        if (job.status == newStatus) return
         val prev = job.status
         setStatusInBackground(job.id, newStatus)
-        pendingUndo = { setStatusInBackground(job.id, prev) }
         val shortTitle = if (job.title.length > 28) job.title.take(27).trimEnd() + "…" else job.title
-        _undoLabel.value = "$shortTitle moved to ${newStatus.displayLabel()}"
+        offerUndo("$shortTitle moved to ${newStatus.displayLabel()}") {
+            setStatusInBackground(job.id, prev)
+        }
     }
+
+    fun changeStatus(job: JobRecord, newStatus: JobStatus) = swipeStatusChange(job, newStatus)
 
     /**
      * Writes a status change off the main thread. Writes share one DB thread, so a swipe
@@ -638,15 +746,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Shows [label] with an Undo button; [undo] runs if the person taps it. */
+    private fun offerUndo(label: String, undo: () -> Unit) {
+        pendingUndo = undo
+        _undoOffer.value = UndoOffer(label)
+    }
+
     fun undoLastSwipe() {
         pendingUndo?.invoke()
         pendingUndo = null
-        _undoLabel.value = null
+        _undoOffer.value = null
     }
 
-    fun clearUndo() {
+    /** Drops the undo for [offer] once its snackbar has gone, unless a newer one replaced it. */
+    fun clearUndo(offer: UndoOffer? = null) {
+        if (offer != null && _undoOffer.value !== offer) return
         pendingUndo = null
-        _undoLabel.value = null
+        _undoOffer.value = null
     }
 
     fun sharePdf(path: String) {
@@ -738,9 +854,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteSearchQuery(index: Int) {
         val cur = _config.value
+        val removed = cur.queries.getOrNull(index) ?: return
         val updated = cur.queries.filterIndexed { i, _ -> i != index }
         _config.value = configRepo.saveConfig(cur.copy(queries = updated))
-        _toastMessage.value = "Deleted search query"
+        offerUndo("Deleted search \"${removed.name}\"") {
+            val now = _config.value
+            val restored = now.queries.toMutableList().apply { add(index.coerceIn(0, size), removed) }
+            _config.value = configRepo.saveConfig(now.copy(queries = restored))
+        }
     }
 
     fun addBlockedCompany(company: String) {
@@ -759,24 +880,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             cur.copy(blockedCompanies = cur.blockedCompanies.filterNot { it == company })
         )
         _config.value = updated
-        rescoreInBackground(updated) { "Removed '$company' from blocklist" }
+        rescoreInBackground(updated) { null }
+        offerUndo("Unblocked $company") { addBlockedCompany(company) }
     }
 
     fun rescoreAllJobs() {
         rescoreInBackground(_config.value) { count -> "Re-scored $count job(s)" }
     }
 
-    private fun rescoreInBackground(cfg: ScannerConfig, doneMessage: (Int) -> String) {
-        viewModelScope.launch {
-            _busyMessage.value = "Re-scoring jobs..."
+    private var rescoreWork: Job? = null
+
+    /**
+     * Re-scores every job off the main thread. A newer call replaces an older one, so
+     * block / unblock / undo in quick succession always ends on the latest config.
+     */
+    private fun rescoreInBackground(cfg: ScannerConfig, doneMessage: (Int) -> String?) {
+        rescoreWork?.cancel()
+        rescoreWork = viewModelScope.launch {
             try {
                 val count = onDb { rescoreAll(cfg) }
                 refreshJobs()
-                _toastMessage.value = doneMessage(count)
+                doneMessage(count)?.let { _toastMessage.value = it }
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 _toastMessage.value = "Re-score failed: ${e.message}"
-            } finally {
-                _busyMessage.value = null
             }
         }
     }
@@ -786,9 +913,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _toastMessage.value = "Profile saved"
     }
 
+    /** Saves a profile with something removed from it, and offers Undo to put it back. */
+    fun deleteFromProfile(updated: CandidateProfile, label: String) {
+        val previous = _profile.value
+        _profile.value = configRepo.saveProfile(updated)
+        offerUndo(label) { _profile.value = configRepo.saveProfile(previous) }
+    }
+
     fun auditProfileWithAi() {
-        viewModelScope.launch {
-            _busyMessage.value = "Checking profile with AI..."
+        launchBusy {
+            _busyMessage.value = "Checking profile with AI…"
             try {
                 val provider = LlmProviderRegistry.create(_config.value.llm, configRepo)
                 val recent = onDb { listJobs(limit = 15) }
@@ -796,6 +930,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _profileAudit.value = suggestions
                 _toastMessage.value = "AI profile suggestions ready!"
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 _toastMessage.value = "Profile check failed: ${e.message}"
             } finally {
                 _busyMessage.value = null
@@ -811,7 +946,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val code = pairingCode.filter { it.isDigit() }
         if (code.isNotEmpty()) {
             val previousBusy = _busyMessage.value
-            _busyMessage.value = "Pairing with Desktop..."
+            _busyMessage.value = "Pairing with Desktop…"
             val deviceName = listOf(android.os.Build.MANUFACTURER, android.os.Build.MODEL)
                 .filter { !it.isNullOrBlank() }
                 .joinToString(" ")
@@ -834,8 +969,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun syncWithDesktop(rawUrl: String, pairingCode: String = "", overwriteDesktopProfile: Boolean = true) {
-        viewModelScope.launch {
-            _busyMessage.value = "Syncing with Desktop & checking live job availability..."
+        launchBusy {
+            _busyMessage.value = "Syncing with Desktop & checking live job availability…"
             try {
                 val normalized = SyncClient.normalizeBaseUrl(rawUrl)
                 configRepo.setDesktopSyncUrl(normalized)
@@ -885,6 +1020,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _lastSyncSummary.value = err
                 _toastMessage.value = err
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 val err = "Wi-Fi Sync failed: ${e.message}"
                 _lastSyncSummary.value = err
                 _toastMessage.value = err
@@ -895,8 +1031,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun pullProfileFromDesktop(rawUrl: String, pairingCode: String = "") {
-        viewModelScope.launch {
-            _busyMessage.value = "Pulling Profile & Pipeline from Desktop..."
+        launchBusy {
+            _busyMessage.value = "Pulling Profile & Pipeline from Desktop…"
             try {
                 val normalized = SyncClient.normalizeBaseUrl(rawUrl)
                 configRepo.setDesktopSyncUrl(normalized)
@@ -934,6 +1070,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _lastSyncSummary.value = err
                 _toastMessage.value = err
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 val err = "Pull failed: ${e.message}"
                 _lastSyncSummary.value = err
                 _toastMessage.value = err

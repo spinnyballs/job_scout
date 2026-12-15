@@ -9,10 +9,14 @@ import com.jobscout.android.model.TailoredApplicationPayload
 import com.jobscout.android.network.LlmProviderRegistry
 import com.jobscout.android.pdf.WebViewPdfRenderer
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.Instant
 import kotlin.coroutines.cancellation.CancellationException
+
+/** The stages of making a tailored CV and cover letter, shown as progress in the app. */
+enum class TailorStep { WRITING, BUILDING_CV, BUILDING_COVER_LETTER, SAVING }
 
 /**
  * AI tailoring for one job: one paid LLM call for the tailored CV and cover letter text,
@@ -48,7 +52,8 @@ class TailorRunner(context: Context) {
         extraAngle: String,
         requestedAt: Instant,
         isRetry: Boolean,
-        onTextSaved: suspend (JobRecord) -> Unit = {}
+        onTextSaved: suspend (JobRecord) -> Unit = {},
+        onStep: suspend (TailorStep) -> Unit = {}
     ): Outcome {
         val rec = onDb { getJob(jobId) } ?: return Outcome.Failed("Tailoring failed: job not found")
         var savedPayload = false
@@ -67,14 +72,17 @@ class TailorRunner(context: Context) {
 
                 // Phase 1: Immediately persist the tailored JSON in SQLite BEFORE rendering PDFs
                 // so a WebView or background interruption never loses a billed LLM response.
-                onDb {
-                    saveTailoredPackage(
-                        jobId = jobId,
-                        payload = generated,
-                        modelUsed = model,
-                        cvPdfPath = rec.cvPdfPath,
-                        clPdfPath = rec.coverLetterPdfPath
-                    )
+                // NonCancellable: pressing Stop right as the AI answers must not drop paid text.
+                withContext(NonCancellable) {
+                    onDb {
+                        saveTailoredPackage(
+                            jobId = jobId,
+                            payload = generated,
+                            modelUsed = model,
+                            cvPdfPath = rec.cvPdfPath,
+                            clPdfPath = rec.coverLetterPdfPath
+                        )
+                    }
                 }
                 generated to model
             }
@@ -82,7 +90,7 @@ class TailorRunner(context: Context) {
             onTextSaved(rec)
 
             // Phase 2: Render A4 PDFs locally from the saved payload
-            renderPdfs(rec, payload, modelName)
+            renderPdfs(rec, payload, modelName, onStep)
             Outcome.Done("Tailored PDFs saved to Downloads/JobScout: ${rec.title}")
         } catch (e: CancellationException) {
             throw e
@@ -98,7 +106,12 @@ class TailorRunner(context: Context) {
     }
 
     /** Builds the CV and cover letter PDFs from tailored text, with no AI call. */
-    suspend fun renderPdfs(rec: JobRecord, payload: TailoredApplicationPayload, modelUsed: String) {
+    suspend fun renderPdfs(
+        rec: JobRecord,
+        payload: TailoredApplicationPayload,
+        modelUsed: String,
+        onStep: suspend (TailorStep) -> Unit = {}
+    ) {
         val profile = configRepo.loadProfile()
         val outDir = File(app.filesDir, "artifacts/${artifactFolderName(rec)}")
         withContext(Dispatchers.IO) { outDir.mkdirs() }
@@ -113,9 +126,12 @@ class TailorRunner(context: Context) {
         val cvPdf = File(outDir, cvFileName)
         val clPdf = File(outDir, clFileName)
 
+        onStep(TailorStep.BUILDING_CV)
         WebViewPdfRenderer.renderHtmlToPdf(app, cvHtml, cvPdf)
+        onStep(TailorStep.BUILDING_COVER_LETTER)
         WebViewPdfRenderer.renderHtmlToPdf(app, clHtml, clPdf)
 
+        onStep(TailorStep.SAVING)
         withContext(Dispatchers.IO) {
             WebViewPdfRenderer.copyToDownloads(app, cvPdf, cvFileName)
             WebViewPdfRenderer.copyToDownloads(app, clPdf, clFileName)
