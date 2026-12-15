@@ -13,8 +13,7 @@ Standalone native Kotlin + Jetpack Compose Android app for **Job Scout** — foc
 - **On-Device A4 PDF Export (`WebViewPdfRenderer.kt`)**: Renders tailored CV and Cover Letter HTML into A4 PDFs and opens/shares them via Android's PDF viewer or upload picker.
 
 ## Building the APK
-1. Open the `android/` folder in **Android Studio** (Ladybug or newer, JDK 17).
+1. Open the `job_scout_android/` folder in **Android Studio** (Ladybug or newer, JDK 17).
 2. Let Gradle sync dependencies.
 3. Click **Build → Build Bundle(s) / APK(s) → Build APK(s)** (or run directly on your Android phone via USB debugging).
-   From a terminal instead: `./gradlew assembleDebug` (Windows: `gradlew.bat assembleDebug`). The APK lands in `app/build/outputs/apk/debug/`. This needs the Android SDK, found through `ANDROID_HOME` or `sdk.dir` in `local.properties`.
 4. On first launch, open the **Settings** tab and enter your `DEEPSEEK_API_KEY` and/or `GEMINI_API_KEY`.
