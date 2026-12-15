@@ -239,12 +239,58 @@ class JobDatabase(
         }
     }
 
+    /**
+     * Loads full job rows, including description HTML/text and every JSON blob.
+     * Use [listJobSummaries] for the jobs list; this is for callers that need the
+     * whole record (e.g. the AI profile audit). Blocking: call off the main thread.
+     */
     fun listJobs(
         search: String = "",
         statusFilter: String? = null,
         minScore: Int? = null,
-        includeBlocked: Boolean = false
+        includeBlocked: Boolean = false,
+        limit: Int = 250
     ): List<JobRecord> {
+        val (whereSql, args) = buildListWhere(search, statusFilter, minScore, includeBlocked)
+        val sql = "SELECT * FROM jobs $whereSql ORDER BY score DESC, posted_at DESC, id DESC LIMIT $limit"
+        val out = mutableListOf<JobRecord>()
+        readableDatabase.rawQuery(sql, args).use { c ->
+            while (c.moveToNext()) out.add(cursorToJob(c))
+        }
+        return out
+    }
+
+    /**
+     * Loads only the columns the jobs list renders, skipping description HTML/text,
+     * the tailored package, the fit analysis and the other JSON columns.
+     *
+     * The returned records are partial: large fields are left empty/null. Anything that
+     * needs the full job (the detail screen, tailoring, re-scoring) must re-load it with
+     * [getJob]. Blocking: call off the main thread.
+     */
+    fun listJobSummaries(
+        search: String = "",
+        statusFilter: String? = null,
+        minScore: Int? = null,
+        includeBlocked: Boolean = false,
+        limit: Int = 250
+    ): List<JobRecord> {
+        val (whereSql, args) = buildListWhere(search, statusFilter, minScore, includeBlocked)
+        val cols = LIST_COLUMNS.joinToString(", ")
+        val sql = "SELECT $cols FROM jobs $whereSql ORDER BY score DESC, posted_at DESC, id DESC LIMIT $limit"
+        val out = mutableListOf<JobRecord>()
+        readableDatabase.rawQuery(sql, args).use { c ->
+            while (c.moveToNext()) out.add(cursorToJobSummary(c))
+        }
+        return out
+    }
+
+    private fun buildListWhere(
+        search: String,
+        statusFilter: String?,
+        minScore: Int?,
+        includeBlocked: Boolean
+    ): Pair<String, Array<String>> {
         val where = mutableListOf<String>()
         val args = mutableListOf<String>()
         if (!statusFilter.isNullOrBlank() && statusFilter != "all") {
@@ -270,12 +316,7 @@ class JobDatabase(
             args.add(q); args.add(q); args.add(q)
         }
         val whereSql = if (where.isEmpty()) "" else "WHERE " + where.joinToString(" AND ")
-        val sql = "SELECT * FROM jobs $whereSql ORDER BY score DESC, posted_at DESC, id DESC LIMIT 250"
-        val out = mutableListOf<JobRecord>()
-        readableDatabase.rawQuery(sql, args.toTypedArray()).use { c ->
-            while (c.moveToNext()) out.add(cursorToJob(c))
-        }
-        return out
+        return whereSql to args.toTypedArray()
     }
 
     fun updateSalary(jobId: Long, salMin: Int?, salMax: Int?, breakdown: ScoreBreakdown?) {
@@ -642,6 +683,63 @@ class JobDatabase(
         }
     }
 
+    private fun cursorToJobSummary(c: Cursor): JobRecord {
+        fun str(col: String) = c.getString(c.getColumnIndexOrThrow(col)) ?: ""
+        fun optStr(col: String): String? {
+            val idx = c.getColumnIndexOrThrow(col)
+            return if (c.isNull(idx)) null else c.getString(idx)
+        }
+        fun optInt(col: String): Int? {
+            val idx = c.getColumnIndexOrThrow(col)
+            return if (c.isNull(idx)) null else c.getInt(idx)
+        }
+
+        return JobRecord(
+            id = c.getLong(c.getColumnIndexOrThrow("id")),
+            source = str("source"),
+            externalId = str("external_id"),
+            dedupKey = str("dedup_key"),
+            url = str("url"),
+            title = str("title"),
+            company = str("company"),
+            advertiserId = optStr("advertiser_id"),
+            isAgency = c.getInt(c.getColumnIndexOrThrow("is_agency")) == 1,
+            location = str("location"),
+            workType = str("work_type"),
+            workArrangement = str("work_arrangement"),
+            classifications = emptyList(),
+            teaser = "",
+            bulletPoints = emptyList(),
+            descriptionHtml = "",
+            descriptionText = "",
+            salaryLabel = str("salary_label"),
+            salaryEstMin = optInt("salary_est_min"),
+            salaryEstMax = optInt("salary_est_max"),
+            postedAt = optStr("posted_at"),
+            expiresAt = optStr("expires_at"),
+            isLinkOut = c.getInt(c.getColumnIndexOrThrow("is_link_out")) == 1,
+            isExpired = c.getInt(c.getColumnIndexOrThrow("is_expired")) == 1,
+            screeningQuestions = emptyList(),
+            matchedQueries = emptyList(),
+            score = c.getInt(c.getColumnIndexOrThrow("score")),
+            scoreBreakdown = null,
+            blockedReason = optStr("blocked_reason"),
+            status = JobStatus.fromValue(str("status")),
+            statusUpdatedAt = optStr("status_updated_at") ?: "",
+            appliedAt = optStr("applied_at")?.takeIf { it.isNotBlank() },
+            syncedFromDesktop = (optInt("synced_from_desktop") ?: 0) == 1,
+            userNotes = "",
+            firstSeenAt = str("first_seen_at"),
+            lastSeenAt = str("last_seen_at"),
+            llmFit = null,
+            llmFitScore = optInt("llm_fit_score"),
+            tailoredPackage = null,
+            tailoredModelUsed = optStr("tailored_model_used")?.takeIf { it.isNotBlank() },
+            cvPdfPath = optStr("cv_pdf_path")?.takeIf { it.isNotBlank() },
+            coverLetterPdfPath = optStr("cover_letter_pdf_path")?.takeIf { it.isNotBlank() }
+        )
+    }
+
     private fun cursorToJob(c: Cursor): JobRecord {
         fun str(col: String) = c.getString(c.getColumnIndexOrThrow(col)) ?: ""
         fun optStr(col: String): String? {
@@ -708,6 +806,19 @@ class JobDatabase(
             tailoredModelUsed = optStr("tailored_model_used")?.takeIf { it.isNotBlank() },
             cvPdfPath = optStr("cv_pdf_path")?.takeIf { it.isNotBlank() },
             coverLetterPdfPath = optStr("cover_letter_pdf_path")?.takeIf { it.isNotBlank() }
+        )
+    }
+
+    private companion object {
+        /** Small columns needed to render a row in the jobs list (see [listJobSummaries]). */
+        val LIST_COLUMNS = listOf(
+            "id", "source", "external_id", "dedup_key", "url", "title", "company",
+            "advertiser_id", "is_agency", "location", "work_type", "work_arrangement",
+            "salary_label", "salary_est_min", "salary_est_max", "posted_at", "expires_at",
+            "is_link_out", "is_expired", "score", "blocked_reason", "status",
+            "status_updated_at", "applied_at", "synced_from_desktop", "first_seen_at",
+            "last_seen_at", "llm_fit_score", "tailored_model_used", "cv_pdf_path",
+            "cover_letter_pdf_path"
         )
     }
 }
