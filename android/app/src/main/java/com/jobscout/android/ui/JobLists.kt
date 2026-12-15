@@ -22,6 +22,15 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -43,34 +52,50 @@ import com.jobscout.android.ui.theme.JobScoutTheme
 import com.jobscout.android.ui.theme.scoreColor
 import com.jobscout.android.ui.theme.stageTint
 
+/** Shared bits every job list needs: tailoring state and what each card's actions do. */
+class JobListCallbacks(
+    val onSelectJob: (JobRecord) -> Unit,
+    val onSwipeStatus: (JobRecord, JobStatus) -> Unit,
+    val onEnqueueTailor: (Long) -> Unit,
+    val onResetTailored: (Long) -> Unit
+)
+
+data class TailorState(
+    val queue: Set<Long> = emptySet(),
+    val activeId: Long? = null,
+    val progress: TailorProgress? = null
+) {
+    private val waiting get() = queue.filter { it != activeId }
+    fun progressFor(id: Long) = progress?.takeIf { it.jobId == id }
+    fun isActive(id: Long) = id == activeId || progress?.jobId == id
+    fun queuePosition(id: Long) = waiting.indexOf(id) + 1
+}
+
+/**
+ * Inbox: new jobs to triage, best match first. Each card has Skip and Shortlist (also as
+ * swipes). Scanning shows in a slim card with Stop, so triage carries on during a scan.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun JobsScreen(
+fun InboxScreen(
     jobs: List<JobRecord>,
     scanProgress: ScanProgress,
     searchText: String,
-    statusFilter: String?,
-    tailorQueue: Set<Long>,
-    activeTailorId: Long?,
-    tailorProgress: TailorProgress? = null,
+    tailor: TailorState,
+    callbacks: JobListCallbacks,
     pendingPastePrefill: ManualPastePrefill? = null,
     onConsumePastePrefill: () -> Unit = {},
     onSearchChange: (String) -> Unit,
-    onStatusFilterChange: (String?) -> Unit,
     onRunScan: () -> Unit,
+    onStopScan: () -> Unit,
     onAddJob: (AddJobRequest) -> Unit,
-    onSelectJob: (JobRecord) -> Unit,
-    onSwipeStatus: (JobRecord, JobStatus) -> Unit,
-    onEnqueueTailor: (Long) -> Unit,
-    onResetTailored: (Long) -> Unit,
-    // Hoisted by the caller so the scroll position survives this screen
-    // leaving composition (opening a job's detail page, switching tabs).
     listState: LazyListState = rememberLazyListState()
 ) {
     var showAddSheet by rememberSaveable { mutableStateOf(false) }
     var addSheetText by rememberSaveable { mutableStateOf("") }
     var addSheetUrl by rememberSaveable { mutableStateOf("") }
     var pendingResetJob by remember { mutableStateOf<JobRecord?>(null) }
+    var showHidden by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(pendingPastePrefill) {
         pendingPastePrefill?.let { prefill ->
@@ -81,129 +106,65 @@ fun JobsScreen(
         }
     }
 
-    fun openAddSheet() {
-        addSheetText = ""
-        addSheetUrl = ""
-        showAddSheet = true
-    }
+    val newJobs = jobs.filter { it.status == JobStatus.DISCOVERED }
+    val hidden = jobs.filter { it.status == JobStatus.BLOCKED }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Search + Actions Row
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            OutlinedTextField(
-                value = searchText,
-                onValueChange = onSearchChange,
-                modifier = Modifier.weight(1f),
-                placeholder = { Text("Search") },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                singleLine = true
-            )
+            SearchField(searchText, onSearchChange, Modifier.weight(1f))
             FilledTonalButton(
-                onClick = { openAddSheet() },
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                onClick = {
+                    addSheetText = ""
+                    addSheetUrl = ""
+                    showAddSheet = true
+                },
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
             ) {
                 Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("Add")
-            }
-            Button(
-                onClick = onRunScan,
-                enabled = !scanProgress.isRunning,
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-            ) {
-                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(4.dp))
-                Text(if (scanProgress.isRunning) "..." else "Scan")
+                Text("Add job")
             }
         }
 
-        // Live Scan Progress
-        if (scanProgress.isRunning || scanProgress.stage == "done" || scanProgress.stage == "error") {
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 4.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
-            ) {
-                Column(modifier = Modifier.padding(10.dp)) {
-                    Text(
-                        text = scanProgress.message,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Medium
-                    )
-                    if (scanProgress.isRunning) {
-                        Spacer(Modifier.height(6.dp))
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    }
-                }
-            }
-        }
+        ScanCard(scanProgress, onRunScan, onStopScan)
 
-        // Status Filter Chips
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            val filters = listOf(
-                null to "All (${jobs.size})",
-                "discovered" to "New",
-                "shortlisted" to "Shortlisted",
-                "tailored" to "Tailored",
-                "applied" to "Applied",
-                "interview" to "Interview",
-                "no_reply,rejected" to "No Reply / Closed",
-                "skipped" to "Skipped",
-                "blocked" to "Blocked"
-            )
-            filters.forEach { (key, label) ->
-                FilterChip(
-                    selected = statusFilter == key,
-                    onClick = { onStatusFilterChange(key) },
-                    label = { Text(label) }
-                )
-            }
-        }
-
-        if (jobs.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
-                    Text("No jobs in this view", style = MaterialTheme.typography.titleMedium)
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        "Tap Scan to fetch new SEEK roles, or Add to bring in a SEEK link or a job ad from any other site.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+            if (newJobs.isEmpty()) {
+                item(key = "empty") {
+                    EmptyState(
+                        title = if (searchText.isBlank()) "You're all caught up" else "No new jobs match \"$searchText\"",
+                        body = "Scan for new SEEK roles, or add a job from a link or a pasted ad."
                     )
                 }
             }
-        } else {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                val waiting = tailorQueue.filter { it != activeTailorId }
-                items(jobs, key = { "${statusFilter ?: "all"}_${it.id}" }) { job ->
-                    SwipeableJobItem(
-                        job = job,
-                        activeProgress = tailorProgress?.takeIf { it.jobId == job.id },
-                        isActiveTailoring = job.id == activeTailorId || tailorProgress?.jobId == job.id,
-                        queuePosition = waiting.indexOf(job.id) + 1,
-                        onClick = { onSelectJob(job) },
-                        onSwipeStatus = { newStatus -> onSwipeStatus(job, newStatus) },
-                        onEnqueueTailor = { onEnqueueTailor(job.id) },
-                        onRequestResetTailored = { pendingResetJob = job }
+            items(newJobs, key = { "inbox_${it.id}" }) { job ->
+                JobListItem(job, tailor, callbacks, onRequestReset = { pendingResetJob = job })
+            }
+            if (hidden.isNotEmpty()) {
+                item(key = "hidden_header") {
+                    GroupHeader(
+                        title = "Hidden by your filters",
+                        count = hidden.size,
+                        dot = JobScoutTheme.colors.stageClosed.content,
+                        expanded = showHidden,
+                        onToggle = { showHidden = !showHidden }
                     )
+                }
+                if (showHidden) {
+                    items(hidden, key = { "hidden_${it.id}" }) { job ->
+                        JobListItem(job, tailor, callbacks, onRequestReset = { pendingResetJob = job })
+                    }
                 }
             }
         }
@@ -220,30 +181,274 @@ fun JobsScreen(
             }
         )
     }
+    pendingResetJob?.let { job ->
+        ResetTailoredDialog(job, onConfirm = { callbacks.onResetTailored(job.id) }, onDismiss = { pendingResetJob = null })
+    }
+}
 
-    pendingResetJob?.let { targetJob ->
-        AlertDialog(
-            onDismissRequest = { pendingResetJob = null },
-            title = { Text("Delete tailored documents?") },
-            text = {
-                Text(
-                    "This deletes the tailored text and both PDFs for \"${targetJob.title}\" and moves it back to Shortlisted. Making them again uses another AI call."
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        onResetTailored(targetJob.id)
-                        pendingResetJob = null
-                    },
-                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
-                ) { Text("Delete") }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingResetJob = null }) { Text("Cancel") }
+private data class PipelineGroup(
+    val key: String,
+    val title: String,
+    val statuses: Set<JobStatus>,
+    val collapsedByDefault: Boolean = false
+)
+
+private val PipelineGroups = listOf(
+    PipelineGroup("tailor", "To tailor", setOf(JobStatus.SHORTLISTED)),
+    PipelineGroup("ready", "Ready to apply", setOf(JobStatus.TAILORED)),
+    PipelineGroup("waiting", "Waiting to hear back", setOf(JobStatus.APPLIED)),
+    PipelineGroup("interview", "Interviewing", setOf(JobStatus.INTERVIEW)),
+    PipelineGroup("closed", "Closed", setOf(JobStatus.NO_REPLY, JobStatus.REJECTED), collapsedByDefault = true),
+    PipelineGroup("skipped", "Skipped", setOf(JobStatus.SKIPPED), collapsedByDefault = true)
+)
+
+/** Applications waiting this long get a follow-up nudge. */
+private const val FOLLOW_UP_AFTER_DAYS = 14
+
+/**
+ * Pipeline: every job you're acting on, grouped by stage in plain words. Each card shows its
+ * next step as a button. Applications waiting 14+ days are flagged for a follow-up.
+ */
+@Composable
+fun PipelineScreen(
+    jobs: List<JobRecord>,
+    searchText: String,
+    tailor: TailorState,
+    callbacks: JobListCallbacks,
+    onSearchChange: (String) -> Unit,
+    listState: LazyListState = rememberLazyListState()
+) {
+    var pendingResetJob by remember { mutableStateOf<JobRecord?>(null) }
+    val defaultCollapsed = remember { PipelineGroups.filter { it.collapsedByDefault }.map { it.key } }
+    var collapsed by rememberSaveable { mutableStateOf(defaultCollapsed) }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        SearchField(
+            searchText,
+            onSearchChange,
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+        )
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (jobs.isEmpty()) {
+                item(key = "empty") {
+                    EmptyState(
+                        title = if (searchText.isBlank()) "Nothing in your pipeline yet" else "Nothing matches \"$searchText\"",
+                        body = "Shortlist jobs from your Inbox and they'll show up here, grouped by stage."
+                    )
+                }
             }
+            PipelineGroups.forEach { group ->
+                val groupJobs = jobs.filter { it.status in group.statuses }.let { list ->
+                    if (group.key == "waiting") {
+                        list.sortedByDescending { daysWaiting(it) ?: 0 }
+                    } else {
+                        list.sortedByDescending { it.statusUpdatedAt }
+                    }
+                }
+                if (groupJobs.isEmpty()) return@forEach
+                val isCollapsed = group.key in collapsed
+                item(key = "header_${group.key}") {
+                    GroupHeader(
+                        title = group.title,
+                        count = groupJobs.size,
+                        dot = stageTint(group.statuses.first()).content,
+                        expanded = !isCollapsed,
+                        onToggle = {
+                            collapsed = if (isCollapsed) collapsed - group.key else collapsed + group.key
+                        }
+                    )
+                }
+                if (!isCollapsed) {
+                    items(groupJobs, key = { "pipeline_${it.id}" }) { job ->
+                        val waited = if (job.status == JobStatus.APPLIED) daysWaiting(job) else null
+                        JobListItem(
+                            job, tailor, callbacks,
+                            onRequestReset = { pendingResetJob = job },
+                            followUpDays = waited?.takeIf { it >= FOLLOW_UP_AFTER_DAYS }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    pendingResetJob?.let { job ->
+        ResetTailoredDialog(job, onConfirm = { callbacks.onResetTailored(job.id) }, onDismiss = { pendingResetJob = null })
+    }
+}
+
+/** Days since the job was marked applied (or last moved, for older records). */
+private fun daysWaiting(job: JobRecord): Long? {
+    val since = job.appliedAt?.takeIf { it.isNotBlank() } ?: job.statusUpdatedAt.takeIf { it.isNotBlank() } ?: return null
+    val instant = runCatching { java.time.Instant.parse(since) }.getOrNull() ?: return null
+    return java.time.Duration.between(instant, java.time.Instant.now()).toDays().takeIf { it >= 0 }
+}
+
+@Composable
+private fun JobListItem(
+    job: JobRecord,
+    tailor: TailorState,
+    callbacks: JobListCallbacks,
+    onRequestReset: () -> Unit,
+    followUpDays: Long? = null
+) {
+    SwipeableJobItem(
+        job = job,
+        activeProgress = tailor.progressFor(job.id),
+        isActiveTailoring = tailor.isActive(job.id),
+        queuePosition = tailor.queuePosition(job.id),
+        followUpDays = followUpDays,
+        onClick = { callbacks.onSelectJob(job) },
+        onSwipeStatus = { newStatus -> callbacks.onSwipeStatus(job, newStatus) },
+        onEnqueueTailor = { callbacks.onEnqueueTailor(job.id) },
+        onRequestResetTailored = onRequestReset
+    )
+}
+
+@Composable
+private fun SearchField(text: String, onChange: (String) -> Unit, modifier: Modifier = Modifier) {
+    OutlinedTextField(
+        value = text,
+        onValueChange = onChange,
+        modifier = modifier,
+        placeholder = { Text("Search jobs", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+        trailingIcon = {
+            if (text.isNotEmpty()) {
+                IconButton(onClick = { onChange("") }) {
+                    Icon(Icons.Default.Close, contentDescription = "Clear search")
+                }
+            }
+        },
+        singleLine = true,
+        shape = RoundedCornerShape(28.dp)
+    )
+}
+
+/** Scan button, or live scan progress with Stop. */
+@Composable
+private fun ScanCard(scan: ScanProgress, onRunScan: () -> Unit, onStopScan: () -> Unit) {
+    val showResult = !scan.isRunning && (scan.stage == "done" || scan.stage == "error")
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+    ) {
+        Column(modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = when {
+                        scan.isRunning -> scan.message
+                        showResult -> scan.message
+                        else -> "Look for new jobs on SEEK"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .semantics { liveRegion = LiveRegionMode.Polite }
+                )
+                if (scan.isRunning) {
+                    TextButton(onClick = onStopScan) { Text("Stop") }
+                } else {
+                    TextButton(onClick = onRunScan) {
+                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Scan")
+                    }
+                }
+            }
+            if (scan.isRunning) {
+                val fraction = if (scan.queriesTotal > 0 && scan.stage == "searching") {
+                    scan.queriesDone.toFloat() / scan.queriesTotal
+                } else {
+                    null
+                }
+                if (fraction != null) {
+                    LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth().padding(end = 8.dp))
+                } else {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(end = 8.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GroupHeader(title: String, count: Int, dot: Color, expanded: Boolean, onToggle: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clickable(onClickLabel = if (expanded) "Collapse" else "Expand", onClick = onToggle)
+            .padding(horizontal = 4.dp)
+            .semantics { heading() },
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(Modifier.size(10.dp).background(dot, CircleShape))
+        Spacer(Modifier.width(10.dp))
+        Text(
+            "$title ($count)",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.weight(1f)
+        )
+        Icon(
+            if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
+}
+
+@Composable
+private fun EmptyState(title: String, body: String) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp, vertical = 48.dp)
+    ) {
+        Text(title, style = MaterialTheme.typography.titleMedium)
+        Spacer(Modifier.height(6.dp))
+        Text(
+            body,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center
+        )
+    }
+}
+
+@Composable
+private fun ResetTailoredDialog(job: JobRecord, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Delete tailored documents?") },
+        text = {
+            Text("This deletes the tailored text and both PDFs for \"${job.title}\" and moves it back to Shortlisted. Making them again uses another AI call.")
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    onConfirm()
+                    onDismiss()
+                },
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+            ) { Text("Delete") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
 }
 
 /** A swipe on a job card. Each one also appears as a button and a TalkBack action. */
@@ -261,6 +466,7 @@ private fun SwipeableJobItem(
     activeProgress: TailorProgress?,
     isActiveTailoring: Boolean,
     queuePosition: Int,
+    followUpDays: Long? = null,
     onClick: () -> Unit,
     onSwipeStatus: (JobStatus) -> Unit,
     onEnqueueTailor: () -> Unit,
@@ -310,6 +516,7 @@ private fun SwipeableJobItem(
             activeProgress = activeProgress,
             isActiveTailoring = isActiveTailoring,
             queuePosition = queuePosition,
+            followUpDays = followUpDays,
             primaryAction = startSpec,
             secondaryAction = endSpec,
             onClick = onClick
@@ -386,6 +593,7 @@ private fun JobCard(
     activeProgress: TailorProgress?,
     isActiveTailoring: Boolean,
     queuePosition: Int,
+    followUpDays: Long?,
     primaryAction: SwipeSpec?,
     secondaryAction: SwipeSpec?,
     onClick: () -> Unit
@@ -529,6 +737,24 @@ private fun JobCard(
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
+                }
+            }
+            if (followUpDays != null) {
+                Spacer(Modifier.height(8.dp))
+                val tint = JobScoutTheme.colors.stageShortlisted
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .background(tint.container, RoundedCornerShape(8.dp))
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Icon(Icons.Default.NotificationsActive, contentDescription = null, tint = tint.content, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        "Applied $followUpDays days ago. Worth a follow-up?",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = tint.content
+                    )
                 }
             }
             if (activeProgress != null) {

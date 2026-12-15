@@ -86,6 +86,7 @@ fun JobDetailScreen(
     onStopTailor: (Long) -> Unit,
     onResetTailored: (Long) -> Unit,
     activityStrip: @Composable () -> Unit = {},
+    draftChat: DraftChatUi = DraftChatUi(),
     initialTabIndex: Int = 0
 ) {
     val context = LocalContext.current
@@ -237,7 +238,8 @@ fun JobDetailScreen(
                         onTailor = { startTailor() },
                         onRenderSavedPdfs = { onRenderSavedPdfs(job.id) },
                         onOpenPdf = onOpenPdf,
-                        onStop = { onStopTailor(job.id) }
+                        onStop = { onStopTailor(job.id) },
+                        draftChat = draftChat
                     )
                     DetailTab.JOB_AD -> JobAdTab(job, onOpenPosting = { openPosting() })
                 }
@@ -584,7 +586,8 @@ private fun ApplicationTab(
     onTailor: () -> Unit,
     onRenderSavedPdfs: () -> Unit,
     onOpenPdf: (String) -> Unit,
-    onStop: () -> Unit
+    onStop: () -> Unit,
+    draftChat: DraftChatUi
 ) {
     val clipboard = LocalClipboardManager.current
     val busy = tailorProgress != null || queuePosition > 0
@@ -687,6 +690,9 @@ private fun ApplicationTab(
             }
         }
     }
+
+    HorizontalDivider()
+    DraftChatSection(chat = draftChat, hasDraft = job.tailoredPackage != null, jobId = job.id)
 
     job.tailoredPackage?.let { pkg ->
         if (pkg.coverLetterBody.isNotBlank()) {

@@ -8,6 +8,10 @@ import androidx.lifecycle.viewModelScope
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import com.jobscout.android.data.ConfigRepository
+import com.jobscout.android.data.DraftChatStore
+import com.jobscout.android.domain.CostEstimator
+import com.jobscout.android.domain.DraftChatMessage
+import com.jobscout.android.domain.DraftChatService
 import com.jobscout.android.data.SecretStoreException
 import com.jobscout.android.data.JobDatabase
 import com.jobscout.android.data.JobStore
@@ -75,6 +79,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _jobs = MutableStateFlow<List<JobRecord>>(emptyList())
     val jobs: StateFlow<List<JobRecord>> = _jobs.asStateFlow()
+
+    /** New jobs to triage, plus ones hidden by the filters (shown folded away). */
+    private val _inboxJobs = MutableStateFlow<List<JobRecord>>(emptyList())
+    val inboxJobs: StateFlow<List<JobRecord>> = _inboxJobs.asStateFlow()
+
+    /** Every job you've acted on: shortlisted through to closed or skipped. */
+    private val _pipelineJobs = MutableStateFlow<List<JobRecord>>(emptyList())
+    val pipelineJobs: StateFlow<List<JobRecord>> = _pipelineJobs.asStateFlow()
 
     private val _selectedJob = MutableStateFlow<JobRecord?>(null)
     val selectedJob: StateFlow<JobRecord?> = _selectedJob.asStateFlow()
@@ -279,7 +291,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 jobsRefreshTick
             ) { search, filter, _ -> search to filter }
                 .collectLatest { (search, filter) ->
-                    _jobs.value = onDb { listJobSummaries(search = search, statusFilter = filter) }
+                    val (inbox, pipeline, filtered) = onDb {
+                        Triple(
+                            listJobSummaries(search = search, statusFilter = INBOX_STATUSES),
+                            listJobSummaries(search = search, statusFilter = PIPELINE_STATUSES, limit = 500),
+                            if (filter != null) listJobSummaries(search = search, statusFilter = filter) else null
+                        )
+                    }
+                    _inboxJobs.value = inbox
+                    _pipelineJobs.value = pipeline
+                    _jobs.value = filtered ?: (inbox + pipeline)
                 }
         }
     }
@@ -765,6 +786,148 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _undoOffer.value = null
     }
 
+    // ---- CV / cover letter chat --------------------------------------------------------
+
+    private val draftChatStore = DraftChatStore(application)
+
+    /** Chat history per job, loaded when the job's page opens. */
+    private val _draftChats = MutableStateFlow<Map<Long, List<DraftChatMessage>>>(emptyMap())
+    val draftChats: StateFlow<Map<Long, List<DraftChatMessage>>> = _draftChats.asStateFlow()
+
+    /** Jobs waiting on an AI chat reply. */
+    private val _draftChatSending = MutableStateFlow<Set<Long>>(emptySet())
+    val draftChatSending: StateFlow<Set<Long>> = _draftChatSending.asStateFlow()
+
+    fun loadDraftChat(jobId: Long) {
+        if (jobId in _draftChats.value) return
+        viewModelScope.launch {
+            val messages = draftChatStore.load(jobId)
+            _draftChats.update { if (jobId in it) it else it + (jobId to messages) }
+        }
+    }
+
+    private suspend fun updateDraftChat(jobId: Long, change: (List<DraftChatMessage>) -> List<DraftChatMessage>) {
+        val updated = change(_draftChats.value[jobId] ?: draftChatStore.load(jobId))
+        _draftChats.update { it + (jobId to updated) }
+        draftChatStore.save(jobId, updated)
+    }
+
+    /** A rough cost for the next chat message on this job, from the size of what will be sent. */
+    fun draftChatCostHint(job: JobRecord): String {
+        val model = runCatching { LlmProviderRegistry.create(_config.value.llm, configRepo).currentModelName() }
+            .getOrDefault("")
+        val prompt = DraftChatService.buildPrompt(
+            _profile.value, job, job.tailoredPackage, _draftChats.value[job.id].orEmpty(), ""
+        )
+        val inTokens = CostEstimator.tokens(prompt.system.length + prompt.user.length + DraftChatService.schemaChars)
+        // A reply that rewrites the cover letter is about 600 tokens; a plain answer far less.
+        val cost = CostEstimator.format(CostEstimator.usd(model, inTokens, 600))
+        return if (cost != null) "Each message costs $cost on $model" else "Each message sends about ${inTokens / 1000 + 1}k tokens to $model"
+    }
+
+    fun sendDraftChat(jobId: Long, text: String) {
+        val message = text.trim()
+        if (message.isEmpty() || jobId in _draftChatSending.value) return
+        _draftChatSending.update { it + jobId }
+        viewModelScope.launch {
+            try {
+                val history = _draftChats.value[jobId] ?: draftChatStore.load(jobId)
+                updateDraftChat(jobId) { it + DraftChatMessage(id = System.currentTimeMillis(), fromUser = true, text = message) }
+                val rec = onDb { getJob(jobId) } ?: return@launch
+                val provider = LlmProviderRegistry.create(_config.value.llm, configRepo)
+                val model = provider.currentModelName()
+                val prompt = DraftChatService.buildPrompt(_profile.value, rec, rec.tailoredPackage, history, message)
+                val reply = try {
+                    DraftChatService.send(provider, prompt)
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    updateDraftChat(jobId) {
+                        it + DraftChatMessage(
+                            id = System.currentTimeMillis(),
+                            fromUser = false,
+                            text = "That didn't go through: ${e.message}",
+                            failed = true
+                        )
+                    }
+                    return@launch
+                }
+                val inTokens = CostEstimator.tokens(prompt.system.length + prompt.user.length + DraftChatService.schemaChars)
+                val outTokens = CostEstimator.tokens(DraftChatService.replyChars(reply))
+
+                // Apply any rewrite to the saved draft. The PDFs are cleared because they no
+                // longer match; the page then offers Build PDFs (no AI call).
+                val draft = rec.tailoredPackage
+                var changed = emptyList<String>()
+                if (draft != null) {
+                    val (newDraft, names) = reply.applyTo(draft)
+                    if (names.isNotEmpty()) {
+                        withContext(NonCancellable) {
+                            onDb {
+                                saveTailoredPackage(
+                                    jobId = jobId,
+                                    payload = newDraft,
+                                    modelUsed = rec.tailoredModelUsed ?: model,
+                                    cvPdfPath = null,
+                                    clPdfPath = null
+                                )
+                            }
+                        }
+                        changed = names
+                        refreshJobs()
+                    }
+                }
+                updateDraftChat(jobId) {
+                    it + DraftChatMessage(
+                        id = System.currentTimeMillis(),
+                        fromUser = false,
+                        text = reply.reply.ifBlank { if (changed.isEmpty()) "(no reply)" else "Done." },
+                        changed = changed,
+                        previousDraft = if (changed.isNotEmpty()) draft else null,
+                        estCostUsd = CostEstimator.usd(model, inTokens, outTokens),
+                        estTokens = inTokens + outTokens,
+                        model = model
+                    )
+                }
+            } finally {
+                _draftChatSending.update { it - jobId }
+            }
+        }
+    }
+
+    /** Puts the draft back to how it was before [messageId]'s change. Only the latest change can be undone. */
+    fun undoDraftChatChange(jobId: Long, messageId: Long) {
+        viewModelScope.launch {
+            val messages = _draftChats.value[jobId] ?: return@launch
+            val latest = messages.lastOrNull { it.changed.isNotEmpty() && !it.undone } ?: return@launch
+            if (latest.id != messageId) return@launch
+            val previous = latest.previousDraft ?: return@launch
+            val rec = onDb { getJob(jobId) } ?: return@launch
+            onDb {
+                saveTailoredPackage(
+                    jobId = jobId,
+                    payload = previous,
+                    modelUsed = rec.tailoredModelUsed ?: "saved",
+                    cvPdfPath = null,
+                    clPdfPath = null
+                )
+            }
+            refreshJobs()
+            updateDraftChat(jobId) { list -> list.map { if (it.id == messageId) it.copy(undone = true) else it } }
+            _toastMessage.value = "Change undone. Build PDFs again to update them."
+        }
+    }
+
+    fun clearDraftChat(jobId: Long) {
+        viewModelScope.launch {
+            val before = _draftChats.value[jobId].orEmpty()
+            if (before.isEmpty()) return@launch
+            updateDraftChat(jobId) { emptyList() }
+            offerUndo("Chat cleared") {
+                viewModelScope.launch { updateDraftChat(jobId) { before } }
+            }
+        }
+    }
+
     fun sharePdf(path: String) {
         val ctx = getApplication<Application>()
         val file = File(path)
@@ -1080,6 +1243,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun deleteQaEntry(entry: QABankEntry) {
+        val id = entry.id ?: return
+        viewModelScope.launch {
+            onDb { deleteQaEntry(id) }
+            refreshQa()
+            offerUndo("Deleted answer \"${entry.canonicalKey}\"") {
+                viewModelScope.launch {
+                    onDb { upsertQaEntry(entry.copy(id = null)) }
+                    refreshQa()
+                }
+            }
+        }
+    }
+
+    /** Stops a running scan. Jobs it already saved stay. */
+    fun stopScan() {
+        workManager.cancelUniqueWork(ScanWorker.UNIQUE_NAME)
+    }
+
     fun saveQaEntry(entry: QABankEntry) {
         viewModelScope.launch {
             onDb { upsertQaEntry(entry) }
@@ -1116,6 +1298,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     private companion object {
+        const val INBOX_STATUSES = "discovered,blocked"
+        const val PIPELINE_STATUSES = "shortlisted,tailored,applied,interview,no_reply,rejected,skipped"
+
         /** Wait this long after the last keystroke before querying the jobs list. */
         const val SEARCH_DEBOUNCE_MS = 250L
 

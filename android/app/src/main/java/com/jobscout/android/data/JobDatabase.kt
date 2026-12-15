@@ -666,6 +666,10 @@ class JobDatabase(
         return out
     }
 
+    fun deleteQaEntry(id: Long) {
+        writableDatabase.delete("qa_bank", "id = ?", arrayOf(id.toString()))
+    }
+
     fun upsertQaEntry(entry: QABankEntry) {
         val now = Instant.now().toString()
         val cv = ContentValues().apply {
