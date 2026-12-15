@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Work
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -30,6 +31,7 @@ import com.jobscout.android.ui.JobsScreen
 import com.jobscout.android.ui.MainViewModel
 import com.jobscout.android.ui.ProfileScreen
 import com.jobscout.android.ui.SettingsScreen
+import com.jobscout.android.ui.theme.JobScoutTheme
 
 class MainActivity : ComponentActivity() {
 
@@ -48,7 +50,7 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            MaterialTheme {
+            JobScoutTheme {
                 JobScoutApp(vm)
             }
         }
@@ -100,7 +102,7 @@ private fun JobScoutApp(vm: MainViewModel) {
     val desktopPaired by vm.desktopPaired.collectAsState()
     val pendingPastePrefill by vm.pendingPastePrefill.collectAsState()
 
-    var currentTab by remember { mutableIntStateOf(0) }
+    var currentTab by rememberSaveable { mutableIntStateOf(0) }
     // Lives above the list/detail switch so going back to the list keeps the
     // previous scroll position instead of jumping to the top.
     val jobsListState = rememberLazyListState()

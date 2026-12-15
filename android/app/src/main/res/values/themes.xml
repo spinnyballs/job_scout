@@ -1,4 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.JobScout" parent="android:Theme.Material.Light.NoActionBar" />
+    <!-- Window colours match the Compose theme so there is no white flash on launch. -->
+    <style name="Theme.JobScout" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/window_background</item>
+        <item name="android:statusBarColor">@color/window_background</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
 </resources>

@@ -12,6 +12,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -45,22 +46,22 @@ fun SettingsScreen(
     onRescoreAll: () -> Unit
 ) {
     val llm = config.llm
-    var activeProvider by remember(llm) { mutableStateOf(llm.activeProvider) }
-    var geminiModel by remember(llm) { mutableStateOf(llm.geminiModel) }
-    var geminiThinkingLevel by remember(llm) { mutableStateOf(llm.geminiThinkingLevel) }
-    var deepseekModel by remember(llm) { mutableStateOf(llm.deepseekModel) }
-    var openaiBaseUrl by remember(llm) { mutableStateOf(llm.openaiBaseUrl) }
-    var openaiModel by remember(llm) { mutableStateOf(llm.openaiModel) }
-    var anthropicModel by remember(llm) { mutableStateOf(llm.anthropicModel) }
+    var activeProvider by rememberSaveable(llm) { mutableStateOf(llm.activeProvider) }
+    var geminiModel by rememberSaveable(llm) { mutableStateOf(llm.geminiModel) }
+    var geminiThinkingLevel by rememberSaveable(llm) { mutableStateOf(llm.geminiThinkingLevel) }
+    var deepseekModel by rememberSaveable(llm) { mutableStateOf(llm.deepseekModel) }
+    var openaiBaseUrl by rememberSaveable(llm) { mutableStateOf(llm.openaiBaseUrl) }
+    var openaiModel by rememberSaveable(llm) { mutableStateOf(llm.openaiModel) }
+    var anthropicModel by rememberSaveable(llm) { mutableStateOf(llm.anthropicModel) }
 
     var geminiKeyInput by remember { mutableStateOf("") }
     var deepseekKeyInput by remember { mutableStateOf("") }
     var openaiKeyInput by remember { mutableStateOf("") }
     var anthropicKeyInput by remember { mutableStateOf("") }
 
-    var syncUrlInput by remember(desktopSyncUrl) { mutableStateOf(desktopSyncUrl) }
+    var syncUrlInput by rememberSaveable(desktopSyncUrl) { mutableStateOf(desktopSyncUrl) }
     var pairingCodeInput by remember { mutableStateOf("") }
-    var showAddPresetDialog by remember { mutableStateOf(false) }
+    var showAddPresetDialog by rememberSaveable { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -382,7 +383,7 @@ fun SettingsScreen(
         }
 
         // 3. Employer Guardrails (Blocked Companies)
-        var newBlocked by remember { mutableStateOf("") }
+        var newBlocked by rememberSaveable { mutableStateOf("") }
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
@@ -431,10 +432,10 @@ fun SettingsScreen(
     }
 
     if (showAddPresetDialog) {
-        var label by remember { mutableStateOf("") }
-        var baseUrl by remember { mutableStateOf("https://openrouter.ai/api/v1") }
-        var model by remember { mutableStateOf("") }
-        var keyName by remember { mutableStateOf("OPENROUTER_API_KEY") }
+        var label by rememberSaveable { mutableStateOf("") }
+        var baseUrl by rememberSaveable { mutableStateOf("https://openrouter.ai/api/v1") }
+        var model by rememberSaveable { mutableStateOf("") }
+        var keyName by rememberSaveable { mutableStateOf("OPENROUTER_API_KEY") }
         var keyVal by remember { mutableStateOf("") }
 
         AlertDialog(

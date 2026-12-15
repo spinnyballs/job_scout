@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -35,6 +36,9 @@ import com.jobscout.android.model.JobRecord
 import com.jobscout.android.model.JobStatus
 import com.jobscout.android.model.ManualPastePrefill
 import com.jobscout.android.model.ScanProgress
+import com.jobscout.android.ui.theme.JobScoutTheme
+import com.jobscout.android.ui.theme.scoreColor
+import com.jobscout.android.ui.theme.stageTint
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -72,21 +76,21 @@ fun JobsScreen(
     // leaving composition (opening a job's detail page, switching tabs).
     listState: LazyListState = rememberLazyListState()
 ) {
-    var showImportDialog by remember { mutableStateOf(false) }
-    var importModeTab by remember { mutableIntStateOf(0) } // 0 = SEEK Link, 1 = Paste JD
-    var urlText by remember { mutableStateOf("") }
-    var seekProbeSalary by remember { mutableStateOf(true) }
-    var pasteJdText by remember { mutableStateOf("") }
-    var pasteTitle by remember { mutableStateOf("") }
-    var pasteCompany by remember { mutableStateOf("") }
-    var pasteLocation by remember { mutableStateOf("") }
-    var pasteSalary by remember { mutableStateOf("") }
-    var pasteWorkType by remember { mutableStateOf("") }
-    var pasteUrl by remember { mutableStateOf("") }
-    var pasteQuestions by remember { mutableStateOf("") }
-    var pasteUseAi by remember { mutableStateOf(true) }
-    var importExtraAngle by remember { mutableStateOf("") }
-    var showMorePasteFields by remember { mutableStateOf(false) }
+    var showImportDialog by rememberSaveable { mutableStateOf(false) }
+    var importModeTab by rememberSaveable { mutableIntStateOf(0) } // 0 = SEEK Link, 1 = Paste JD
+    var urlText by rememberSaveable { mutableStateOf("") }
+    var seekProbeSalary by rememberSaveable { mutableStateOf(true) }
+    var pasteJdText by rememberSaveable { mutableStateOf("") }
+    var pasteTitle by rememberSaveable { mutableStateOf("") }
+    var pasteCompany by rememberSaveable { mutableStateOf("") }
+    var pasteLocation by rememberSaveable { mutableStateOf("") }
+    var pasteSalary by rememberSaveable { mutableStateOf("") }
+    var pasteWorkType by rememberSaveable { mutableStateOf("") }
+    var pasteUrl by rememberSaveable { mutableStateOf("") }
+    var pasteQuestions by rememberSaveable { mutableStateOf("") }
+    var pasteUseAi by rememberSaveable { mutableStateOf(true) }
+    var importExtraAngle by rememberSaveable { mutableStateOf("") }
+    var showMorePasteFields by rememberSaveable { mutableStateOf(false) }
     var pendingResetJob by remember { mutableStateOf<JobRecord?>(null) }
 
     LaunchedEffect(pendingPastePrefill) {
@@ -483,29 +487,30 @@ private fun SwipeableJobItem(
     // Swipe actions follow the job's own pipeline status, not the selected
     // filter, so the "All" view never moves a job backwards.
     val status = job.status
+    val swipe = JobScoutTheme.colors
     val startSpec: SwipeSpec?
     val endSpec: SwipeSpec?
 
     when (status) {
         JobStatus.DISCOVERED -> {
-            startSpec = SwipeSpec("Shortlist", Icons.Default.Star, Color(0xFF15803D))
-            endSpec = SwipeSpec("Skip", Icons.Default.Close, Color(0xFFDC2626))
+            startSpec = SwipeSpec("Shortlist", Icons.Default.Star, swipe.swipeForward)
+            endSpec = SwipeSpec("Skip", Icons.Default.Close, swipe.swipeDismiss)
         }
         JobStatus.SHORTLISTED -> {
-            startSpec = SwipeSpec("Queue Tailor", Icons.Default.AutoAwesome, Color(0xFF1D4ED8))
-            endSpec = SwipeSpec("Skip", Icons.Default.Close, Color(0xFFDC2626))
+            startSpec = SwipeSpec("Queue tailoring", Icons.Default.AutoAwesome, swipe.swipeProgress)
+            endSpec = SwipeSpec("Skip", Icons.Default.Close, swipe.swipeDismiss)
         }
         JobStatus.TAILORED -> {
-            startSpec = SwipeSpec("Applied", Icons.Default.DoneAll, Color(0xFF15803D))
-            endSpec = SwipeSpec("Reset PDFs", Icons.Default.DeleteSweep, Color(0xFFD97706))
+            startSpec = SwipeSpec("Applied", Icons.Default.DoneAll, swipe.swipeForward)
+            endSpec = SwipeSpec("Reset PDFs", Icons.Default.DeleteSweep, swipe.swipeCaution)
         }
         JobStatus.APPLIED -> {
-            startSpec = SwipeSpec("Interview", Icons.Default.Check, Color(0xFF1D4ED8))
-            endSpec = SwipeSpec("No Reply", Icons.Default.Close, Color(0xFF64748B))
+            startSpec = SwipeSpec("Interview", Icons.Default.Check, swipe.swipeProgress)
+            endSpec = SwipeSpec("No reply", Icons.Default.Close, swipe.swipeNeutral)
         }
         JobStatus.INTERVIEW -> {
             startSpec = null
-            endSpec = SwipeSpec("Rejected", Icons.Default.Close, Color(0xFFDC2626))
+            endSpec = SwipeSpec("Rejected", Icons.Default.Close, swipe.swipeDismiss)
         }
         else -> {
             startSpec = null
@@ -614,11 +619,7 @@ private fun JobCard(
     isQueuedTailoring: Boolean,
     onClick: () -> Unit
 ) {
-    val scoreColor = when {
-        job.score >= 70 -> Color(0xFF15803D)
-        job.score >= 50 -> Color(0xFF1D4ED8)
-        else -> Color(0xFF64748B)
-    }
+    val scoreTint = scoreColor(job.score)
     val salaryText = job.salaryLabel.ifBlank {
         if (job.salaryEstMin != null) "~$${job.salaryEstMin / 1000}k–$${(job.salaryEstMax ?: job.salaryEstMin) / 1000}k"
         else if (job.source == "manual") "Salary unlisted"
@@ -650,12 +651,12 @@ private fun JobCard(
                     modifier = Modifier.weight(1f).padding(end = 8.dp)
                 )
                 Surface(
-                    color = scoreColor.copy(alpha = 0.14f),
+                    color = scoreTint.copy(alpha = 0.14f),
                     shape = MaterialTheme.shapes.small
                 ) {
                     Text(
                         text = "${job.score}",
-                        color = scoreColor,
+                        color = scoreTint,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                     )
@@ -690,7 +691,7 @@ private fun JobCard(
                             shape = MaterialTheme.shapes.extraSmall
                         ) {
                             Text(
-                                text = "EXPIRED",
+                                text = "Expired",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onErrorContainer,
@@ -704,7 +705,7 @@ private fun JobCard(
                             shape = MaterialTheme.shapes.extraSmall
                         ) {
                             Text(
-                                text = "FROM PC",
+                                text = "From PC",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSecondaryContainer,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -717,7 +718,7 @@ private fun JobCard(
                             shape = MaterialTheme.shapes.extraSmall
                         ) {
                             Text(
-                                text = "PASTED JD",
+                                text = "Pasted",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onTertiaryContainer,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -733,7 +734,7 @@ private fun JobCard(
                                     strokeWidth = 2.dp
                                 )
                             },
-                            label = { Text("Tailoring...") }
+                            label = { Text("Tailoring…") }
                         )
                     } else if (isQueuedTailoring) {
                         AssistChip(
@@ -757,14 +758,22 @@ private fun JobCard(
                                     modifier = Modifier.size(14.dp)
                                 )
                             },
-                            label = { Text("PDF Ready") }
+                            label = { Text("PDFs ready") }
                         )
                     }
-                    Text(
-                        text = job.status.displayLabel().uppercase(),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.secondary
-                    )
+                    val stage = stageTint(job.status)
+                    Surface(
+                        color = stage.container,
+                        shape = MaterialTheme.shapes.extraSmall
+                    ) {
+                        Text(
+                            text = job.status.displayLabel(),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = stage.content,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
                 }
             }
         }

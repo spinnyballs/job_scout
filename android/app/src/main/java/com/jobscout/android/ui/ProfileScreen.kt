@@ -10,6 +10,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -27,11 +28,11 @@ fun ProfileScreen(
     onSaveProfile: (CandidateProfile) -> Unit,
     onRunAiAudit: () -> Unit
 ) {
-    var headline by remember(profile) { mutableStateOf(profile.headline) }
-    var baseSummary by remember(profile) { mutableStateOf(profile.baseSummary) }
-    var location by remember(profile) { mutableStateOf(profile.location) }
-    var workRights by remember(profile) { mutableStateOf(profile.workRights) }
-    var languages by remember(profile) { mutableStateOf(profile.languages) }
+    var headline by rememberSaveable(profile) { mutableStateOf(profile.headline) }
+    var baseSummary by rememberSaveable(profile) { mutableStateOf(profile.baseSummary) }
+    var location by rememberSaveable(profile) { mutableStateOf(profile.location) }
+    var workRights by rememberSaveable(profile) { mutableStateOf(profile.workRights) }
+    var languages by rememberSaveable(profile) { mutableStateOf(profile.languages) }
 
     var editingProject by remember { mutableStateOf<Pair<Int?, ProjectItem>?>(null) }
     var editingSkillCat by remember { mutableStateOf<Pair<String?, String>?>(null) }
