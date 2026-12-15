@@ -21,16 +21,26 @@ import com.jobscout.android.model.NormalizedJob
 import com.jobscout.android.model.ProfileAuditSuggestions
 import com.jobscout.android.model.QABankEntry
 import com.jobscout.android.model.ScanProgress
+import com.jobscout.android.model.ScoreBreakdown
 import com.jobscout.android.model.ScannerConfig
 import com.jobscout.android.model.SearchQueryConfig
 import com.jobscout.android.network.LlmProviderRegistry
 import com.jobscout.android.network.SeekClient
 import com.jobscout.android.network.SyncClient
 import com.jobscout.android.pdf.WebViewPdfRenderer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicBoolean
@@ -38,7 +48,21 @@ import java.util.concurrent.atomic.AtomicBoolean
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val configRepo = ConfigRepository(application)
-    val db = JobDatabase(application) { configRepo.loadDefaultQaEntries() }
+    private val db = JobDatabase(application) { configRepo.loadDefaultQaEntries() }
+
+    /**
+     * All SQLite work runs here, never on the main thread. A single background thread keeps
+     * writes in the order they were issued (e.g. a swipe followed by its undo) and stops
+     * list refreshes from racing the writes that triggered them.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val dbDispatcher = Dispatchers.IO.limitedParallelism(1)
+
+    private suspend fun <T> onDb(block: JobDatabase.() -> T): T = withContext(dbDispatcher) { db.block() }
+
+    /** Bumped by [refreshJobs] to re-run the jobs list query with the current search/filter. */
+    private val jobsRefreshTick = MutableStateFlow(0L)
+    private var selectJobLoad: Job? = null
 
     private val _jobs = MutableStateFlow<List<JobRecord>>(emptyList())
     val jobs: StateFlow<List<JobRecord>> = _jobs.asStateFlow()
@@ -98,7 +122,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val scanLock = AtomicBoolean(false)
 
     init {
-        refreshJobs()
+        observeJobsList()
         refreshQa()
         viewModelScope.launch {
             for (jobId in tailorChannel) {
@@ -115,31 +139,64 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setSearchText(text: String) {
+        // The list query re-runs from observeJobsList() once typing pauses.
         _searchText.value = text
-        refreshJobs()
     }
 
     fun setStatusFilter(status: String?) {
         _statusFilter.value = status
-        refreshJobs()
+    }
+
+    /**
+     * Re-runs the jobs list query whenever the search text (debounced), the status filter
+     * or [jobsRefreshTick] changes. Only the newest query's result is published.
+     */
+    @OptIn(FlowPreview::class)
+    private fun observeJobsList() {
+        viewModelScope.launch {
+            combine(
+                _searchText.debounce { if (it.isBlank()) 0L else SEARCH_DEBOUNCE_MS },
+                _statusFilter,
+                jobsRefreshTick
+            ) { search, filter, _ -> search to filter }
+                .collectLatest { (search, filter) ->
+                    _jobs.value = onDb { listJobSummaries(search = search, statusFilter = filter) }
+                }
+        }
     }
 
     fun refreshJobs() {
-        _jobs.value = db.listJobs(
-            search = _searchText.value,
-            statusFilter = _statusFilter.value
-        )
-        _selectedJob.value?.let { sel ->
-            _selectedJob.value = db.getJob(sel.id)
+        jobsRefreshTick.update { it + 1 }
+        val selId = _selectedJob.value?.id ?: return
+        viewModelScope.launch {
+            val fresh = onDb { getJob(selId) }
+            // Skip if the user closed or switched jobs while this was loading.
+            if (_selectedJob.value?.id == selId) _selectedJob.value = fresh
         }
     }
 
     fun selectJob(job: JobRecord?) {
-        _selectedJob.value = job?.let { db.getJob(it.id) ?: it }
+        selectJobLoad?.cancel()
+        if (job == null) {
+            _selectedJob.value = null
+            return
+        }
+        // List rows are partial records, so load the full job before opening the detail screen.
+        selectJobLoad = viewModelScope.launch {
+            _selectedJob.value = onDb { getJob(job.id) } ?: job
+        }
+    }
+
+    /** Sets the job shown on the detail screen, cancelling any slower pending [selectJob] load. */
+    private fun showJob(job: JobRecord) {
+        selectJobLoad?.cancel()
+        _selectedJob.value = job
     }
 
     fun refreshQa() {
-        _qaEntries.value = db.listQaEntries()
+        viewModelScope.launch {
+            _qaEntries.value = onDb { listQaEntries() }
+        }
     }
 
     fun runScan(maxAutoSalaryProbes: Int = 6) {
@@ -194,7 +251,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 var detailsDone = 0
 
                 itemsList.forEachIndexed { i, job ->
-                    val existing = db.getExistingRaw(job.source, job.externalId)
+                    val existing = onDb { getExistingRaw(job.source, job.externalId) }
                     val preScore = ScoringEngine.scoreJob(job, cfg)
                     val needsDetail = cfg.fetchDetailsForAllNew &&
                         (existing == null || existing.descriptionText.isBlank())
@@ -217,7 +274,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
 
                     val finalScore = ScoringEngine.scoreJob(job, cfg)
-                    val (rowId, isNew) = db.upsertJob(job, finalScore)
+                    val (rowId, isNew) = onDb { upsertJob(job, finalScore) }
                     if (isNew) newCount++
 
                     if (finalScore.blockedReason == null && job.salaryEstMin == null &&
@@ -247,7 +304,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                     job.salaryEstMin = smin
                                     job.salaryEstMax = smax
                                     val bd = ScoringEngine.scoreJob(job, cfg)
-                                    db.updateSalary(rowId, smin, smax, bd)
+                                    onDb { updateSalary(rowId, smin, smax, bd) }
                                     salDone++
                                 }
                             }
@@ -311,15 +368,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 val breakdown = ScoringEngine.scoreJob(enriched, cfg)
-                val (rowId, _) = db.upsertJob(enriched, breakdown)
-                var saved = db.getJob(rowId)
-                if (saved != null && saved.blockedReason == null && saved.status == JobStatus.DISCOVERED) {
-                    db.updateStatus(rowId, JobStatus.SHORTLISTED)
-                    saved = db.getJob(rowId)
-                }
+                val saved = saveImportedJob(enriched, breakdown)
                 refreshJobs()
                 if (saved != null) {
-                    _selectedJob.value = saved
+                    showJob(saved)
                     onImported?.invoke(saved)
                     if (andTailor && saved.status != JobStatus.BLOCKED) {
                         enqueueTailor(saved.id, extraAngle)
@@ -430,7 +482,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val matchedQueries = mutableListOf("Manual JD")
                 if (domain.isNotBlank()) matchedQueries.add(domain)
 
-                val existing = db.getExistingRaw("manual", externalId)
+                val existing = onDb { getExistingRaw("manual", externalId) }
                 val nowIso = Instant.now().toString()
                 val norm = if (existing != null) {
                     recordToNormalized(existing).copy(
@@ -479,15 +531,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 val breakdown = ScoringEngine.scoreJob(norm, cfg)
-                val (rowId, _) = db.upsertJob(norm, breakdown)
-                var saved = db.getJob(rowId)
-                if (saved != null && saved.blockedReason == null && saved.status == JobStatus.DISCOVERED) {
-                    db.updateStatus(rowId, JobStatus.SHORTLISTED)
-                    saved = db.getJob(rowId)
-                }
+                val saved = saveImportedJob(norm, breakdown)
                 refreshJobs()
                 if (saved != null) {
-                    _selectedJob.value = saved
+                    showJob(saved)
                     onImported?.invoke(saved)
                     if (andTailor && saved.status != JobStatus.BLOCKED) {
                         enqueueTailor(saved.id, extraAngle)
@@ -506,9 +553,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Saves an imported job and moves it to Shortlisted unless it was blocked. */
+    private suspend fun saveImportedJob(job: NormalizedJob, breakdown: ScoreBreakdown): JobRecord? =
+        onDb {
+            val (rowId, _) = upsertJob(job, breakdown)
+            val saved = getJob(rowId)
+            if (saved != null && saved.blockedReason == null && saved.status == JobStatus.DISCOVERED) {
+                this.updateStatus(rowId, JobStatus.SHORTLISTED) // JobDatabase receiver
+                getJob(rowId)
+            } else {
+                saved
+            }
+        }
+
     fun probeSalary(jobId: Long) {
         viewModelScope.launch {
-            val rec = db.getJob(jobId) ?: return@launch
+            val rec = onDb { getJob(jobId) } ?: return@launch
             if (rec.source == "manual") {
                 _toastMessage.value = "Hidden salary probing is only available for SEEK-listed jobs."
                 return@launch
@@ -522,7 +582,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 norm.salaryEstMin = smin
                 norm.salaryEstMax = smax
                 val bd = ScoringEngine.scoreJob(norm, cfg)
-                db.updateSalary(jobId, smin, smax, bd)
+                onDb { updateSalary(jobId, smin, smax, bd) }
                 refreshJobs()
                 _toastMessage.value = if (smin != null) {
                     "Estimated: $${smin / 1000}k – $${(smax ?: smin) / 1000}k"
@@ -539,12 +599,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun analyzeFit(jobId: Long) {
         viewModelScope.launch {
-            val rec = db.getJob(jobId) ?: return@launch
+            val rec = onDb { getJob(jobId) } ?: return@launch
             _busyMessage.value = "Running AI Fit Analysis..."
             try {
                 val provider = LlmProviderRegistry.create(_config.value.llm, configRepo)
                 val fit = TailorService.analyzeFit(provider, _profile.value, rec)
-                db.saveLlmFit(jobId, fit)
+                onDb { saveLlmFit(jobId, fit) }
                 refreshJobs()
                 _toastMessage.value = "Fit: ${fit.fitScore}/100 (${fit.verdict})"
             } catch (e: Exception) {
@@ -578,7 +638,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val profile = _profile.value
         val folderName = "job_${rec.id}_${TailorService.slugify(rec.company)}_${TailorService.slugify(rec.title)}"
         val outDir = File(getApplication<Application>().filesDir, "artifacts/$folderName")
-        outDir.mkdirs()
+        withContext(Dispatchers.IO) { outDir.mkdirs() }
 
         val baseName = "${TailorService.slugify(profile.fullName)}_${TailorService.slugify(rec.company)}_${TailorService.slugify(rec.title)}"
         val cvFileName = "${baseName}_CV.pdf"
@@ -593,37 +653,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         WebViewPdfRenderer.renderHtmlToPdf(getApplication(), cvHtml, cvPdf)
         WebViewPdfRenderer.renderHtmlToPdf(getApplication(), clHtml, clPdf)
 
-        WebViewPdfRenderer.copyToDownloads(getApplication(), cvPdf, cvFileName)
-        WebViewPdfRenderer.copyToDownloads(getApplication(), clPdf, clFileName)
+        withContext(Dispatchers.IO) {
+            WebViewPdfRenderer.copyToDownloads(getApplication(), cvPdf, cvFileName)
+            WebViewPdfRenderer.copyToDownloads(getApplication(), clPdf, clFileName)
+        }
 
-        db.saveTailoredPackage(
-            jobId = rec.id,
-            payload = payload,
-            modelUsed = modelUsed,
-            cvPdfPath = cvPdf.absolutePath,
-            clPdfPath = clPdf.absolutePath
-        )
+        onDb {
+            saveTailoredPackage(
+                jobId = rec.id,
+                payload = payload,
+                modelUsed = modelUsed,
+                cvPdfPath = cvPdf.absolutePath,
+                clPdfPath = clPdf.absolutePath
+            )
+        }
     }
 
     private suspend fun performTailor(jobId: Long, extraAngle: String) {
-        val rec = db.getJob(jobId) ?: return
+        val rec = onDb { getJob(jobId) } ?: return
         var savedPayload = false
         try {
             val provider = LlmProviderRegistry.create(_config.value.llm, configRepo)
             val profile = _profile.value
-            val qa = db.listQaEntries()
+            val qa = onDb { listQaEntries() }
             val payload = TailorService.generateTailoredPackage(provider, profile, rec, qa, extraAngle)
             val modelName = provider.currentModelName()
 
             // Phase 1: Immediately persist the tailored JSON in SQLite BEFORE rendering PDFs
             // so a WebView or background interruption never loses a billed LLM response.
-            db.saveTailoredPackage(
-                jobId = jobId,
-                payload = payload,
-                modelUsed = modelName,
-                cvPdfPath = rec.cvPdfPath,
-                clPdfPath = rec.coverLetterPdfPath
-            )
+            onDb {
+                saveTailoredPackage(
+                    jobId = jobId,
+                    payload = payload,
+                    modelUsed = modelName,
+                    cvPdfPath = rec.cvPdfPath,
+                    clPdfPath = rec.coverLetterPdfPath
+                )
+            }
             savedPayload = true
             refreshJobs()
 
@@ -643,7 +709,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun renderPdfsFromSavedPackage(jobId: Long) {
         viewModelScope.launch {
-            val rec = db.getJob(jobId) ?: return@launch
+            val rec = onDb { getJob(jobId) } ?: return@launch
             val payload = rec.tailoredPackage
             if (payload == null) {
                 _toastMessage.value = "No saved tailored text found for this job."
@@ -667,26 +733,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun resetTailoredToShortlisted(jobId: Long) {
-        val rec = db.getJob(jobId) ?: return
-        listOfNotNull(rec.cvPdfPath, rec.coverLetterPdfPath).forEach { path ->
-            runCatching { File(path).delete() }
+        viewModelScope.launch {
+            val rec = onDb { getJob(jobId) } ?: return@launch
+            val folderName = "job_${rec.id}_${TailorService.slugify(rec.company)}_${TailorService.slugify(rec.title)}"
+            withContext(Dispatchers.IO) {
+                listOfNotNull(rec.cvPdfPath, rec.coverLetterPdfPath).forEach { path ->
+                    runCatching { File(path).delete() }
+                }
+                runCatching { File(getApplication<Application>().filesDir, "artifacts/$folderName").deleteRecursively() }
+            }
+            onDb { clearTailoredPackage(jobId) }
+            refreshJobs()
+            _toastMessage.value = "Moved back to Shortlisted & cleared PDFs"
         }
-        val folderName = "job_${rec.id}_${TailorService.slugify(rec.company)}_${TailorService.slugify(rec.title)}"
-        runCatching { File(getApplication<Application>().filesDir, "artifacts/$folderName").deleteRecursively() }
-        db.clearTailoredPackage(jobId)
-        refreshJobs()
-        _toastMessage.value = "Moved back to Shortlisted & cleared PDFs"
     }
 
     fun swipeStatusChange(job: JobRecord, newStatus: JobStatus) {
         val prev = job.status
-        db.updateStatus(job.id, newStatus)
-        refreshJobs()
-        pendingUndo = {
-            db.updateStatus(job.id, prev)
+        setStatusInBackground(job.id, newStatus)
+        pendingUndo = { setStatusInBackground(job.id, prev) }
+        _undoLabel.value = "${job.title.take(26)} → ${newStatus.value}"
+    }
+
+    /**
+     * Writes a status change off the main thread. Writes share one DB thread, so a swipe
+     * and its undo always land in the order they were made.
+     */
+    private fun setStatusInBackground(jobId: Long, status: JobStatus) {
+        viewModelScope.launch {
+            // `this.` is the JobDatabase receiver, not this view model's own updateStatus().
+            onDb { this.updateStatus(jobId, status) }
             refreshJobs()
         }
-        _undoLabel.value = "${job.title.take(26)} → ${newStatus.value}"
     }
 
     fun undoLastSwipe() {
@@ -723,8 +801,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateStatus(jobId: Long, status: JobStatus) {
-        db.updateStatus(jobId, status)
-        refreshJobs()
+        setStatusInBackground(jobId, status)
     }
 
     fun updateLlmConfig(newLlm: LLMProviderConfig) {
@@ -791,9 +868,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (cur.blockedCompanies.any { it.equals(cleaned, ignoreCase = true) }) return
         val updated = configRepo.saveConfig(cur.copy(blockedCompanies = cur.blockedCompanies + cleaned))
         _config.value = updated
-        db.rescoreAll(updated)
-        refreshJobs()
-        _toastMessage.value = "Blocked '$cleaned' and re-scored jobs"
+        rescoreInBackground(updated) { "Blocked '$cleaned' and re-scored jobs" }
     }
 
     fun removeBlockedCompany(company: String) {
@@ -802,15 +877,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             cur.copy(blockedCompanies = cur.blockedCompanies.filterNot { it == company })
         )
         _config.value = updated
-        db.rescoreAll(updated)
-        refreshJobs()
-        _toastMessage.value = "Removed '$company' from blocklist"
+        rescoreInBackground(updated) { "Removed '$company' from blocklist" }
     }
 
     fun rescoreAllJobs() {
-        val count = db.rescoreAll(_config.value)
-        refreshJobs()
-        _toastMessage.value = "Re-scored $count job(s)"
+        rescoreInBackground(_config.value) { count -> "Re-scored $count job(s)" }
+    }
+
+    private fun rescoreInBackground(cfg: ScannerConfig, doneMessage: (Int) -> String) {
+        viewModelScope.launch {
+            _busyMessage.value = "Re-scoring jobs..."
+            try {
+                val count = onDb { rescoreAll(cfg) }
+                refreshJobs()
+                _toastMessage.value = doneMessage(count)
+            } catch (e: Exception) {
+                _toastMessage.value = "Re-score failed: ${e.message}"
+            } finally {
+                _busyMessage.value = null
+            }
+        }
     }
 
     fun saveProfile(updated: CandidateProfile) {
@@ -823,7 +909,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _busyMessage.value = "Checking profile with AI..."
             try {
                 val provider = LlmProviderRegistry.create(_config.value.llm, configRepo)
-                val recent = db.listJobs().take(15)
+                val recent = onDb { listJobs(limit = 15) }
                 val suggestions = TailorService.auditProfile(provider, _profile.value, recent)
                 _profileAudit.value = suggestions
                 _toastMessage.value = "AI profile suggestions ready!"
@@ -843,18 +929,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 configRepo.setDesktopSyncUrl(normalized)
                 _desktopSyncUrl.value = normalized
 
-                val jobsToSync = db.listJobsForSync()
+                val jobsToSync = onDb { listJobsForSync() }
                 val res = SyncClient.syncWithDesktop(
                     rawUrl = normalized,
                     profile = _profile.value,
                     overwriteProfile = overwriteDesktopProfile,
                     jobs = jobsToSync
                 )
-                val mergeSummary = db.mergeDesktopSyncPayload(
-                    desktopJobs = res.desktopJobs,
-                    statusUpdates = res.statusUpdates,
-                    expiredRemovedKeys = res.expiredRemovedKeys
-                )
+                val mergeSummary = onDb {
+                    mergeDesktopSyncPayload(
+                        desktopJobs = res.desktopJobs,
+                        statusUpdates = res.statusUpdates,
+                        expiredRemovedKeys = res.expiredRemovedKeys
+                    )
+                }
                 refreshJobs()
 
                 val msg = buildString {
@@ -901,11 +989,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     overwriteProfile = false,
                     jobs = emptyList()
                 )
-                val mergeSummary = db.mergeDesktopSyncPayload(
-                    desktopJobs = res.desktopJobs,
-                    statusUpdates = res.statusUpdates,
-                    expiredRemovedKeys = res.expiredRemovedKeys
-                )
+                val mergeSummary = onDb {
+                    mergeDesktopSyncPayload(
+                        desktopJobs = res.desktopJobs,
+                        statusUpdates = res.statusUpdates,
+                        expiredRemovedKeys = res.expiredRemovedKeys
+                    )
+                }
                 refreshJobs()
                 if (res.serverProfile != null) {
                     _profile.value = configRepo.saveProfile(res.serverProfile)
@@ -928,9 +1018,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun saveQaEntry(entry: QABankEntry) {
-        db.upsertQaEntry(entry)
-        refreshQa()
-        _toastMessage.value = "Q&A entry saved"
+        viewModelScope.launch {
+            onDb { upsertQaEntry(entry) }
+            refreshQa()
+            _toastMessage.value = "Q&A entry saved"
+        }
     }
 
     private fun recordToNormalized(r: JobRecord) = NormalizedJob(
@@ -959,4 +1051,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         screeningQuestions = r.screeningQuestions,
         matchedQueries = r.matchedQueries.toMutableList()
     )
+
+    private companion object {
+        /** Wait this long after the last keystroke before querying the jobs list. */
+        const val SEARCH_DEBOUNCE_MS = 250L
+    }
 }
