@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Backup and device-transfer rules for Android 12+ (API 31+). See backup_rules.xml for why
+     the secrets files are excluded. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="job_scout_secrets_v2.xml" />
+        <exclude domain="sharedpref" path="job_scout_secrets.xml" />
+        <exclude domain="sharedpref" path="job_scout_secrets_fallback.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="job_scout_secrets_v2.xml" />
+        <exclude domain="sharedpref" path="job_scout_secrets.xml" />
+        <exclude domain="sharedpref" path="job_scout_secrets_fallback.xml" />
+    </device-transfer>
+</data-extraction-rules>

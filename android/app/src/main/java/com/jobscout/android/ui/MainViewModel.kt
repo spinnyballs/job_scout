@@ -6,6 +6,7 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.jobscout.android.data.ConfigRepository
+import com.jobscout.android.data.SecretStoreException
 import com.jobscout.android.data.JobDatabase
 import com.jobscout.android.domain.ManualJobParser
 import com.jobscout.android.domain.ScoringEngine
@@ -124,6 +125,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         observeJobsList()
         refreshQa()
+        configRepo.takeSecretStorageWarning()?.let { _toastMessage.value = it }
         viewModelScope.launch {
             for (jobId in tailorChannel) {
                 _activeTailorId.value = jobId
@@ -813,8 +815,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun addCustomProviderPreset(label: String, baseUrl: String, model: String, apiKeyName: String, apiKeyValue: String) {
         val cleanId = "custom_${label.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')}"
         val keyEnv = apiKeyName.trim().ifBlank { "${cleanId.uppercase()}_API_KEY" }
-        if (apiKeyValue.isNotBlank()) {
-            configRepo.setApiKey(keyEnv, apiKeyValue)
+        if (apiKeyValue.isNotBlank() && !storeApiKey(keyEnv, apiKeyValue)) {
+            return
         }
         val preset = CustomProviderPreset(
             id = cleanId,
@@ -829,9 +831,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun saveApiKey(keyName: String, value: String) {
-        configRepo.setApiKey(keyName, value)
-        _toastMessage.value = if (value.isBlank()) "Cleared $keyName" else "Saved $keyName"
+        if (storeApiKey(keyName, value)) {
+            _toastMessage.value = if (value.isBlank()) "Cleared $keyName" else "Saved $keyName"
+        }
     }
+
+    /** Returns false (and tells the user) if the key couldn't be stored encrypted. */
+    private fun storeApiKey(keyName: String, value: String): Boolean =
+        try {
+            configRepo.setApiKey(keyName, value)
+            true
+        } catch (e: SecretStoreException) {
+            _toastMessage.value = "Saving $keyName failed: ${e.message}. The key was not stored."
+            false
+        }
 
     fun toggleQueryEnabled(index: Int) {
         val cur = _config.value
