@@ -17,6 +17,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.HourglassTop
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
@@ -28,6 +29,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -48,6 +52,7 @@ fun JobsScreen(
     statusFilter: String?,
     tailorQueue: Set<Long>,
     activeTailorId: Long?,
+    tailorProgress: TailorProgress? = null,
     pendingPastePrefill: ManualPastePrefill? = null,
     onConsumePastePrefill: () -> Unit = {},
     onSearchChange: (String) -> Unit,
@@ -187,11 +192,13 @@ fun JobsScreen(
                 contentPadding = PaddingValues(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                val waiting = tailorQueue.filter { it != activeTailorId }
                 items(jobs, key = { "${statusFilter ?: "all"}_${it.id}" }) { job ->
                     SwipeableJobItem(
                         job = job,
+                        activeProgress = tailorProgress?.takeIf { it.jobId == job.id && job.id == activeTailorId },
                         isActiveTailoring = job.id == activeTailorId,
-                        isQueuedTailoring = job.id in tailorQueue && job.id != activeTailorId,
+                        queuePosition = waiting.indexOf(job.id) + 1,
                         onClick = { onSelectJob(job) },
                         onSwipeStatus = { newStatus -> onSwipeStatus(job, newStatus) },
                         onEnqueueTailor = { onEnqueueTailor(job.id) },
@@ -217,20 +224,20 @@ fun JobsScreen(
     pendingResetJob?.let { targetJob ->
         AlertDialog(
             onDismissRequest = { pendingResetJob = null },
-            title = { Text("Reset Tailored Package?") },
+            title = { Text("Delete tailored documents?") },
             text = {
                 Text(
-                    "Move \"${targetJob.title}\" back to Shortlisted and delete all generated CV & Cover Letter PDFs?"
+                    "This deletes the tailored text and both PDFs for \"${targetJob.title}\" and moves it back to Shortlisted. Making them again uses another AI call."
                 )
             },
             confirmButton = {
-                Button(
+                TextButton(
                     onClick = {
                         onResetTailored(targetJob.id)
                         pendingResetJob = null
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                ) { Text("Reset & Delete PDFs") }
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                ) { Text("Delete") }
             },
             dismissButton = {
                 TextButton(onClick = { pendingResetJob = null }) { Text("Cancel") }
@@ -239,18 +246,21 @@ fun JobsScreen(
     }
 }
 
+/** A swipe on a job card. Each one also appears as a button and a TalkBack action. */
 private data class SwipeSpec(
     val label: String,
     val icon: ImageVector,
-    val color: Color
+    val color: Color,
+    val run: () -> Unit
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SwipeableJobItem(
     job: JobRecord,
+    activeProgress: TailorProgress?,
     isActiveTailoring: Boolean,
-    isQueuedTailoring: Boolean,
+    queuePosition: Int,
     onClick: () -> Unit,
     onSwipeStatus: (JobStatus) -> Unit,
     onEnqueueTailor: () -> Unit,
@@ -260,29 +270,33 @@ private fun SwipeableJobItem(
     // filter, so the "All" view never moves a job backwards.
     val status = job.status
     val swipe = JobScoutTheme.colors
+    val currentOnSwipeStatus by rememberUpdatedState(onSwipeStatus)
+    val currentOnEnqueueTailor by rememberUpdatedState(onEnqueueTailor)
+    val currentOnRequestResetTailored by rememberUpdatedState(onRequestResetTailored)
+    val tailorBusy = isActiveTailoring || queuePosition > 0
+
     val startSpec: SwipeSpec?
     val endSpec: SwipeSpec?
-
     when (status) {
         JobStatus.DISCOVERED -> {
-            startSpec = SwipeSpec("Shortlist", Icons.Default.Star, swipe.swipeForward)
-            endSpec = SwipeSpec("Skip", Icons.Default.Close, swipe.swipeDismiss)
+            startSpec = SwipeSpec("Shortlist", Icons.Default.Star, swipe.swipeForward) { currentOnSwipeStatus(JobStatus.SHORTLISTED) }
+            endSpec = SwipeSpec("Skip", Icons.Default.Close, swipe.swipeDismiss) { currentOnSwipeStatus(JobStatus.SKIPPED) }
         }
         JobStatus.SHORTLISTED -> {
-            startSpec = SwipeSpec("Queue tailoring", Icons.Default.AutoAwesome, swipe.swipeProgress)
-            endSpec = SwipeSpec("Skip", Icons.Default.Close, swipe.swipeDismiss)
+            startSpec = if (tailorBusy) null else SwipeSpec("Tailor", Icons.Default.AutoAwesome, swipe.swipeProgress) { currentOnEnqueueTailor() }
+            endSpec = SwipeSpec("Skip", Icons.Default.Close, swipe.swipeDismiss) { currentOnSwipeStatus(JobStatus.SKIPPED) }
         }
         JobStatus.TAILORED -> {
-            startSpec = SwipeSpec("Applied", Icons.Default.DoneAll, swipe.swipeForward)
-            endSpec = SwipeSpec("Reset PDFs", Icons.Default.DeleteSweep, swipe.swipeCaution)
+            startSpec = SwipeSpec("Mark applied", Icons.Default.DoneAll, swipe.swipeForward) { currentOnSwipeStatus(JobStatus.APPLIED) }
+            endSpec = if (tailorBusy) null else SwipeSpec("Reset PDFs", Icons.Default.DeleteSweep, swipe.swipeCaution) { currentOnRequestResetTailored() }
         }
         JobStatus.APPLIED -> {
-            startSpec = SwipeSpec("Interview", Icons.Default.Check, swipe.swipeProgress)
-            endSpec = SwipeSpec("No reply", Icons.Default.Close, swipe.swipeNeutral)
+            startSpec = SwipeSpec("Interview", Icons.Default.Check, swipe.swipeProgress) { currentOnSwipeStatus(JobStatus.INTERVIEW) }
+            endSpec = SwipeSpec("No reply", Icons.Default.Close, swipe.swipeNeutral) { currentOnSwipeStatus(JobStatus.NO_REPLY) }
         }
         JobStatus.INTERVIEW -> {
             startSpec = null
-            endSpec = SwipeSpec("Rejected", Icons.Default.Close, swipe.swipeDismiss)
+            endSpec = SwipeSpec("Not selected", Icons.Default.Close, swipe.swipeDismiss) { currentOnSwipeStatus(JobStatus.REJECTED) }
         }
         else -> {
             startSpec = null
@@ -290,46 +304,33 @@ private fun SwipeableJobItem(
         }
     }
 
-    if (startSpec == null && endSpec == null) {
+    val card = @Composable {
         JobCard(
             job = job,
+            activeProgress = activeProgress,
             isActiveTailoring = isActiveTailoring,
-            isQueuedTailoring = isQueuedTailoring,
+            queuePosition = queuePosition,
+            primaryAction = startSpec,
+            secondaryAction = endSpec,
             onClick = onClick
         )
+    }
+
+    if (startSpec == null && endSpec == null) {
+        card()
         return
     }
 
-    val currentStatus by rememberUpdatedState(status)
-    val currentOnSwipeStatus by rememberUpdatedState(onSwipeStatus)
-    val currentOnEnqueueTailor by rememberUpdatedState(onEnqueueTailor)
-    val currentOnRequestResetTailored by rememberUpdatedState(onRequestResetTailored)
-
+    val currentStart by rememberUpdatedState(startSpec)
+    val currentEnd by rememberUpdatedState(endSpec)
     val dismissState = rememberSwipeToDismissBoxState(
         confirmValueChange = { value ->
             when (value) {
-                SwipeToDismissBoxValue.StartToEnd -> {
-                    when (currentStatus) {
-                        JobStatus.DISCOVERED -> currentOnSwipeStatus(JobStatus.SHORTLISTED)
-                        JobStatus.SHORTLISTED -> currentOnEnqueueTailor()
-                        JobStatus.TAILORED -> currentOnSwipeStatus(JobStatus.APPLIED)
-                        JobStatus.APPLIED -> currentOnSwipeStatus(JobStatus.INTERVIEW)
-                        else -> Unit
-                    }
-                    false
-                }
-                SwipeToDismissBoxValue.EndToStart -> {
-                    when (currentStatus) {
-                        JobStatus.DISCOVERED, JobStatus.SHORTLISTED -> currentOnSwipeStatus(JobStatus.SKIPPED)
-                        JobStatus.TAILORED -> currentOnRequestResetTailored()
-                        JobStatus.APPLIED -> currentOnSwipeStatus(JobStatus.NO_REPLY)
-                        JobStatus.INTERVIEW -> currentOnSwipeStatus(JobStatus.REJECTED)
-                        else -> Unit
-                    }
-                    false
-                }
-                SwipeToDismissBoxValue.Settled -> false
+                SwipeToDismissBoxValue.StartToEnd -> currentStart?.run?.invoke()
+                SwipeToDismissBoxValue.EndToStart -> currentEnd?.run?.invoke()
+                SwipeToDismissBoxValue.Settled -> Unit
             }
+            false
         }
     )
 
@@ -375,20 +376,18 @@ private fun SwipeableJobItem(
             }
         }
     ) {
-        JobCard(
-            job = job,
-            isActiveTailoring = isActiveTailoring,
-            isQueuedTailoring = isQueuedTailoring,
-            onClick = onClick
-        )
+        card()
     }
 }
 
 @Composable
 private fun JobCard(
     job: JobRecord,
+    activeProgress: TailorProgress?,
     isActiveTailoring: Boolean,
-    isQueuedTailoring: Boolean,
+    queuePosition: Int,
+    primaryAction: SwipeSpec?,
+    secondaryAction: SwipeSpec?,
     onClick: () -> Unit
 ) {
     val scoreTint = scoreColor(job.score)
@@ -402,10 +401,17 @@ private fun JobCard(
         job.location.takeIf { it.isNotBlank() }
     ).joinToString(" · ").ifBlank { "Details pending" }
 
+    val swipeActions = listOfNotNull(primaryAction, secondaryAction)
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
+            .clickable(onClickLabel = "Open job", onClick = onClick)
+            .semantics {
+                // The same actions as the swipes, for TalkBack and switch access.
+                customActions = swipeActions.map { action ->
+                    CustomAccessibilityAction(action.label) { action.run(); true }
+                }
+            },
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
@@ -497,30 +503,7 @@ private fun JobCard(
                             )
                         }
                     }
-                    if (isActiveTailoring) {
-                        AssistChip(
-                            onClick = onClick,
-                            leadingIcon = {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(14.dp),
-                                    strokeWidth = 2.dp
-                                )
-                            },
-                            label = { Text("Tailoring…") }
-                        )
-                    } else if (isQueuedTailoring) {
-                        AssistChip(
-                            onClick = onClick,
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Default.AutoAwesome,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                            },
-                            label = { Text("Queued") }
-                        )
-                    } else if (job.cvPdfPath != null) {
+                    if (!isActiveTailoring && queuePosition == 0 && job.cvPdfPath != null) {
                         AssistChip(
                             onClick = onClick,
                             leadingIcon = {
@@ -545,6 +528,48 @@ private fun JobCard(
                             color = stage.content,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                         )
+                    }
+                }
+            }
+            if (activeProgress != null) {
+                Spacer(Modifier.height(10.dp))
+                GenerationProgress(progress = activeProgress)
+            } else if (isActiveTailoring) {
+                Spacer(Modifier.height(10.dp))
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            } else if (queuePosition > 0) {
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Default.HourglassTop,
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        "Waiting to tailor (${ordinal(queuePosition)} in line)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            if (swipeActions.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    secondaryAction?.let { action ->
+                        TextButton(onClick = action.run) { Text(action.label) }
+                    }
+                    primaryAction?.let { action ->
+                        FilledTonalButton(onClick = action.run) {
+                            Icon(action.icon, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(action.label)
+                        }
                     }
                 }
             }

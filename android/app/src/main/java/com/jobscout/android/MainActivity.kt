@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Person
@@ -28,7 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.jobscout.android.ui.AddJobRequest
-import com.jobscout.android.ui.BusyBanner
+import com.jobscout.android.ui.ActivityStrip
 import com.jobscout.android.ui.JobDetailScreen
 import com.jobscout.android.ui.JobsScreen
 import com.jobscout.android.ui.MainViewModel
@@ -99,7 +98,8 @@ private fun JobScoutApp(vm: MainViewModel) {
     val toastMessage by vm.toastMessage.collectAsState()
     val tailorQueue by vm.tailorQueue.collectAsState()
     val activeTailorId by vm.activeTailorId.collectAsState()
-    val undoLabel by vm.undoLabel.collectAsState()
+    val undoOffer by vm.undoOffer.collectAsState()
+    val tailorProgress by vm.tailorProgress.collectAsState()
     val desktopSyncUrl by vm.desktopSyncUrl.collectAsState()
     val lastSyncSummary by vm.lastSyncSummary.collectAsState()
     val pendingPastePrefill by vm.pendingPastePrefill.collectAsState()
@@ -149,48 +149,75 @@ private fun JobScoutApp(vm: MainViewModel) {
         }
     }
 
-    LaunchedEffect(undoLabel) {
-        undoLabel?.let { label ->
+    LaunchedEffect(undoOffer) {
+        undoOffer?.let { offer ->
             val result = snackbarHostState.showSnackbar(
-                message = label,
+                message = offer.label,
                 actionLabel = "Undo",
-                duration = SnackbarDuration.Short
+                duration = SnackbarDuration.Long
             )
             if (result == SnackbarResult.ActionPerformed) {
                 vm.undoLastSwipe()
             } else {
-                vm.clearUndo()
+                vm.clearUndo(offer)
             }
         }
     }
 
+    val waitingCount = tailorQueue.count { it != activeTailorId }
+    val activityStrip = @Composable {
+        ActivityStrip(
+            busyMessage = busyMessage,
+            onCancelBusy = { vm.cancelBusyWork() },
+            tailorProgress = tailorProgress,
+            queuedCount = waitingCount,
+            onStopTailor = { vm.stopTailor(it) },
+            onOpenJob = { id ->
+                // Already on that job's page: nothing to open.
+                if (selectedJob?.id != id) {
+                    jobs.firstOrNull { it.id == id }?.let { vm.selectJob(it) } ?: vm.selectJobById(id)
+                }
+            }
+        )
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         if (selectedJob != null) {
+            val job = selectedJob!!
+            val waiting = tailorQueue.filter { it != activeTailorId }
             JobDetailScreen(
-                job = selectedJob!!,
+                job = job,
                 snackbarHostState = snackbarHostState,
+                tailorProgress = tailorProgress?.takeIf { it.jobId == job.id },
+                queuePosition = waiting.indexOf(job.id) + 1,
                 onBack = { vm.selectJob(null) },
                 onProbeSalary = { vm.probeSalary(it) },
                 onAnalyzeFit = { vm.analyzeFit(it) },
                 onTailorAndPdf = { id, angle -> vm.tailorAndRenderPdf(id, angle) },
                 onRenderSavedPdfs = { vm.renderPdfsFromSavedPackage(it) },
                 onOpenPdf = { vm.sharePdf(it) },
-                onStatusChange = { id, status -> vm.updateStatus(id, status) }
+                onStatusChange = { j, status -> vm.changeStatus(j, status) },
+                onStopTailor = { vm.stopTailor(it) },
+                onResetTailored = { vm.resetTailoredToShortlisted(it) },
+                activityStrip = activityStrip
             )
         } else {
             Scaffold(
                 topBar = {
-                    TopAppBar(
-                        title = {
-                            Text(
-                                when (currentTab) {
-                                    0 -> "Job Scout"
-                                    1 -> "My Profile"
-                                    else -> "Settings & AI"
-                                }
-                            )
-                        }
-                    )
+                    Column {
+                        TopAppBar(
+                            title = {
+                                Text(
+                                    when (currentTab) {
+                                        0 -> "Job Scout"
+                                        1 -> "My profile"
+                                        else -> "Settings & AI"
+                                    }
+                                )
+                            }
+                        )
+                        activityStrip()
+                    }
                 },
                 bottomBar = {
                     NavigationBar {
@@ -225,6 +252,7 @@ private fun JobScoutApp(vm: MainViewModel) {
                             statusFilter = statusFilter,
                             tailorQueue = tailorQueue,
                             activeTailorId = activeTailorId,
+                            tailorProgress = tailorProgress,
                             pendingPastePrefill = pendingPastePrefill,
                             onConsumePastePrefill = { vm.clearPasteJdPrefill() },
                             onSearchChange = { vm.setSearchText(it) },
@@ -263,6 +291,7 @@ private fun JobScoutApp(vm: MainViewModel) {
                             profile = profile,
                             auditSuggestions = profileAudit,
                             onSaveProfile = { vm.saveProfile(it) },
+                            onDeleteFromProfile = { updated, label -> vm.deleteFromProfile(updated, label) },
                             onRunAiAudit = { vm.auditProfileWithAi() }
                         )
                         else -> SettingsScreen(
@@ -286,18 +315,6 @@ private fun JobScoutApp(vm: MainViewModel) {
                     }
                 }
             }
-        }
-
-        busyMessage?.let { message ->
-            // Floats over the screen without blocking it, so the app stays usable.
-            BusyBanner(
-                message = message,
-                onCancel = { vm.cancelBusyWork() },
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .statusBarsPadding()
-                    .padding(top = 8.dp, start = 16.dp, end = 16.dp)
-            )
         }
     }
 }

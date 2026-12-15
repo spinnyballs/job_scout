@@ -34,6 +34,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -130,8 +131,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _activeTailorId = MutableStateFlow<Long?>(null)
     val activeTailorId: StateFlow<Long?> = _activeTailorId.asStateFlow()
 
-    private val _undoLabel = MutableStateFlow<String?>(null)
-    val undoLabel: StateFlow<String?> = _undoLabel.asStateFlow()
+    /** Step-by-step progress of the CV / cover letter job that is running now, if any. */
+    private val _tailorProgress = MutableStateFlow<TailorProgress?>(null)
+    val tailorProgress: StateFlow<TailorProgress?> = _tailorProgress.asStateFlow()
+
+    private val _undoOffer = MutableStateFlow<UndoOffer?>(null)
+    val undoOffer: StateFlow<UndoOffer?> = _undoOffer.asStateFlow()
 
     private val _pendingPastePrefill = MutableStateFlow<ManualPastePrefill?>(null)
     val pendingPastePrefill: StateFlow<ManualPastePrefill?> = _pendingPastePrefill.asStateFlow()
@@ -139,7 +144,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var pendingUndo: (() -> Unit)? = null
 
     private val pendingAngles = mutableMapOf<Long, String>()
+    /** Jobs queued to rebuild PDFs from saved text (no AI call) rather than run the AI again. */
+    private val rebuildOnly = mutableSetOf<Long>()
     private val tailorChannel = kotlinx.coroutines.channels.Channel<Long>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+    private var currentTailorWork: Job? = null
     private val scanLock = AtomicBoolean(false)
 
     init {
@@ -147,8 +155,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshQa()
         viewModelScope.launch {
             for (jobId in tailorChannel) {
+                // Stopped while it was still waiting in line.
+                if (jobId !in _tailorQueue.value) continue
                 _activeTailorId.value = jobId
-                runCatching { performTailor(jobId, pendingAngles.remove(jobId) ?: "") }
+                val pdfsOnly = rebuildOnly.remove(jobId)
+                val angle = pendingAngles.remove(jobId) ?: ""
+                val work = launch {
+                    if (pdfsOnly) performPdfRebuild(jobId) else performTailor(jobId, angle)
+                }
+                currentTailorWork = work
+                work.join()
+                currentTailorWork = null
+                _tailorProgress.value = null
                 _tailorQueue.value = _tailorQueue.value - jobId
                 _activeTailorId.value = null
             }
@@ -205,6 +223,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // List rows are partial records, so load the full job before opening the detail screen.
         selectJobLoad = viewModelScope.launch {
             _selectedJob.value = onDb { getJob(job.id) } ?: job
+        }
+    }
+
+    /** Opens a job's page when only its id is known (e.g. from the progress strip). */
+    fun selectJobById(id: Long) {
+        selectJobLoad?.cancel()
+        selectJobLoad = viewModelScope.launch {
+            onDb { getJob(id) }?.let { _selectedJob.value = it }
         }
     }
 
@@ -648,19 +674,56 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         if (extraAngle.isNotBlank()) pendingAngles[jobId] = extraAngle
+        rebuildOnly.remove(jobId)
         _tailorQueue.value = _tailorQueue.value + jobId
         tailorChannel.trySend(jobId)
-        _toastMessage.value = "Queued for AI tailoring"
+        _toastMessage.value = if (_activeTailorId.value == null) {
+            "Tailoring started"
+        } else {
+            "Queued for AI tailoring"
+        }
     }
 
     fun tailorAndRenderPdf(jobId: Long, extraAngle: String = "") {
         enqueueTailor(jobId, extraAngle)
     }
 
+    /**
+     * Stops a CV / cover letter job: the running one is cancelled, a queued one is taken out
+     * of the line. Text the AI already returned has been saved and is kept.
+     */
+    fun stopTailor(jobId: Long) {
+        if (jobId !in _tailorQueue.value) return
+        if (_activeTailorId.value == jobId) {
+            currentTailorWork?.cancel()
+            _toastMessage.value = "Stopped"
+        } else {
+            _tailorQueue.value = _tailorQueue.value - jobId
+            pendingAngles.remove(jobId)
+            rebuildOnly.remove(jobId)
+            _toastMessage.value = "Removed from the queue"
+        }
+    }
+
+    private fun setTailorStep(rec: JobRecord, step: TailorStep, usesAi: Boolean) {
+        val now = System.currentTimeMillis()
+        val prev = _tailorProgress.value?.takeIf { it.jobId == rec.id }
+        _tailorProgress.value = TailorProgress(
+            jobId = rec.id,
+            jobTitle = rec.title,
+            company = rec.company,
+            step = step,
+            usesAi = usesAi,
+            startedAtMs = prev?.startedAtMs ?: now,
+            stepStartedAtMs = now
+        )
+    }
+
     private suspend fun renderPdfsForTailoredPayload(
         rec: JobRecord,
         payload: com.jobscout.android.model.TailoredApplicationPayload,
-        modelUsed: String
+        modelUsed: String,
+        onStep: (TailorStep) -> Unit = {}
     ) {
         val profile = _profile.value
         val folderName = "job_${rec.id}_${TailorService.slugify(rec.company)}_${TailorService.slugify(rec.title)}"
@@ -677,9 +740,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val cvPdf = File(outDir, cvFileName)
         val clPdf = File(outDir, clFileName)
 
+        onStep(TailorStep.BUILDING_CV)
         WebViewPdfRenderer.renderHtmlToPdf(getApplication(), cvHtml, cvPdf)
+        onStep(TailorStep.BUILDING_COVER_LETTER)
         WebViewPdfRenderer.renderHtmlToPdf(getApplication(), clHtml, clPdf)
 
+        onStep(TailorStep.SAVING)
         withContext(Dispatchers.IO) {
             WebViewPdfRenderer.copyToDownloads(getApplication(), cvPdf, cvFileName)
             WebViewPdfRenderer.copyToDownloads(getApplication(), clPdf, clFileName)
@@ -699,6 +765,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun performTailor(jobId: Long, extraAngle: String) {
         val rec = onDb { getJob(jobId) } ?: return
         var savedPayload = false
+        setTailorStep(rec, TailorStep.WRITING, usesAi = true)
         try {
             val provider = LlmProviderRegistry.create(_config.value.llm, configRepo)
             val profile = _profile.value
@@ -708,56 +775,71 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             // Phase 1: Immediately persist the tailored JSON in SQLite BEFORE rendering PDFs
             // so a WebView or background interruption never loses a billed LLM response.
-            onDb {
-                saveTailoredPackage(
-                    jobId = jobId,
-                    payload = payload,
-                    modelUsed = modelName,
-                    cvPdfPath = rec.cvPdfPath,
-                    clPdfPath = rec.coverLetterPdfPath
-                )
+            // NonCancellable: pressing Stop right as the AI answers must not drop paid text.
+            withContext(NonCancellable) {
+                onDb {
+                    saveTailoredPackage(
+                        jobId = jobId,
+                        payload = payload,
+                        modelUsed = modelName,
+                        cvPdfPath = rec.cvPdfPath,
+                        clPdfPath = rec.coverLetterPdfPath
+                    )
+                }
             }
             savedPayload = true
             refreshJobs()
 
             // Phase 2: Render A4 PDFs locally from the saved payload
-            renderPdfsForTailoredPayload(rec, payload, modelName)
+            renderPdfsForTailoredPayload(rec, payload, modelName) { step ->
+                setTailorStep(rec, step, usesAi = true)
+            }
             refreshJobs()
-            _toastMessage.value = "Tailored PDFs saved to Downloads/JobScout: ${rec.title}"
+            _toastMessage.value = "CV and cover letter ready (saved to Downloads/JobScout): ${rec.title}"
         } catch (e: Exception) {
-            if (e is CancellationException) throw e
+            if (e is CancellationException) {
+                refreshJobs()
+                throw e
+            }
             if (savedPayload) {
                 refreshJobs()
-                _toastMessage.value = "Tailored text saved! PDF render interrupted (${e.message}) — tap 'Build PDFs (No AI Call)'."
+                _toastMessage.value = "Tailored text saved, but the PDFs failed (${e.message}). Tap Build PDFs to retry; no AI call needed."
             } else {
                 _toastMessage.value = "Tailoring failed (${rec.title.take(22)}): ${e.message}"
             }
         }
     }
 
+    /** Queues a PDF rebuild from the saved tailored text. Shares the tailoring queue and progress. */
     fun renderPdfsFromSavedPackage(jobId: Long) {
-        launchBusy {
-            val rec = onDb { getJob(jobId) } ?: return@launchBusy
-            val payload = rec.tailoredPackage
-            if (payload == null) {
-                _toastMessage.value = "No saved tailored text found for this job."
-                return@launchBusy
-            }
-            _busyMessage.value = "Building A4 CV & Cover Letter PDFs from saved text…"
-            try {
-                renderPdfsForTailoredPayload(
-                    rec = rec,
-                    payload = payload,
-                    modelUsed = rec.tailoredModelUsed ?: "saved"
-                )
-                refreshJobs()
-                _toastMessage.value = "Built PDFs to Downloads/JobScout (no AI call used)"
-            } catch (e: Exception) {
-                if (e is CancellationException) throw e
-                _toastMessage.value = "PDF render failed: ${e.message}"
-            } finally {
-                _busyMessage.value = null
-            }
+        if (jobId in _tailorQueue.value) {
+            _toastMessage.value = "Already working on this job"
+            return
+        }
+        rebuildOnly.add(jobId)
+        _tailorQueue.value = _tailorQueue.value + jobId
+        tailorChannel.trySend(jobId)
+    }
+
+    private suspend fun performPdfRebuild(jobId: Long) {
+        val rec = onDb { getJob(jobId) } ?: return
+        val payload = rec.tailoredPackage
+        if (payload == null) {
+            _toastMessage.value = "No saved tailored text found for this job."
+            return
+        }
+        setTailorStep(rec, TailorStep.BUILDING_CV, usesAi = false)
+        try {
+            renderPdfsForTailoredPayload(
+                rec = rec,
+                payload = payload,
+                modelUsed = rec.tailoredModelUsed ?: "saved"
+            ) { step -> setTailorStep(rec, step, usesAi = false) }
+            refreshJobs()
+            _toastMessage.value = "Built PDFs to Downloads/JobScout (no AI call used)"
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            _toastMessage.value = "PDF build failed: ${e.message}"
         }
     }
 
@@ -777,13 +859,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Moves a job to another stage and offers Undo. Used by swipes, card buttons and the detail screen. */
     fun swipeStatusChange(job: JobRecord, newStatus: JobStatus) {
+        if (job.status == newStatus) return
         val prev = job.status
         setStatusInBackground(job.id, newStatus)
-        pendingUndo = { setStatusInBackground(job.id, prev) }
         val shortTitle = if (job.title.length > 28) job.title.take(27).trimEnd() + "…" else job.title
-        _undoLabel.value = "$shortTitle moved to ${newStatus.displayLabel()}"
+        offerUndo("$shortTitle moved to ${newStatus.displayLabel()}") {
+            setStatusInBackground(job.id, prev)
+        }
     }
+
+    fun changeStatus(job: JobRecord, newStatus: JobStatus) = swipeStatusChange(job, newStatus)
 
     /**
      * Writes a status change off the main thread. Writes share one DB thread, so a swipe
@@ -797,15 +884,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Shows [label] with an Undo button; [undo] runs if the person taps it. */
+    private fun offerUndo(label: String, undo: () -> Unit) {
+        pendingUndo = undo
+        _undoOffer.value = UndoOffer(label)
+    }
+
     fun undoLastSwipe() {
         pendingUndo?.invoke()
         pendingUndo = null
-        _undoLabel.value = null
+        _undoOffer.value = null
     }
 
-    fun clearUndo() {
+    /** Drops the undo for [offer] once its snackbar has gone, unless a newer one replaced it. */
+    fun clearUndo(offer: UndoOffer? = null) {
+        if (offer != null && _undoOffer.value !== offer) return
         pendingUndo = null
-        _undoLabel.value = null
+        _undoOffer.value = null
     }
 
     fun sharePdf(path: String) {
@@ -886,9 +981,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteSearchQuery(index: Int) {
         val cur = _config.value
+        val removed = cur.queries.getOrNull(index) ?: return
         val updated = cur.queries.filterIndexed { i, _ -> i != index }
         _config.value = configRepo.saveConfig(cur.copy(queries = updated))
-        _toastMessage.value = "Deleted search query"
+        offerUndo("Deleted search \"${removed.name}\"") {
+            val now = _config.value
+            val restored = now.queries.toMutableList().apply { add(index.coerceIn(0, size), removed) }
+            _config.value = configRepo.saveConfig(now.copy(queries = restored))
+        }
     }
 
     fun addBlockedCompany(company: String) {
@@ -907,25 +1007,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             cur.copy(blockedCompanies = cur.blockedCompanies.filterNot { it == company })
         )
         _config.value = updated
-        rescoreInBackground(updated) { "Removed '$company' from blocklist" }
+        rescoreInBackground(updated) { null }
+        offerUndo("Unblocked $company") { addBlockedCompany(company) }
     }
 
     fun rescoreAllJobs() {
         rescoreInBackground(_config.value) { count -> "Re-scored $count job(s)" }
     }
 
-    private fun rescoreInBackground(cfg: ScannerConfig, doneMessage: (Int) -> String) {
-        launchBusy {
-            _busyMessage.value = "Re-scoring jobs…"
+    private var rescoreWork: Job? = null
+
+    /**
+     * Re-scores every job off the main thread. A newer call replaces an older one, so
+     * block / unblock / undo in quick succession always ends on the latest config.
+     */
+    private fun rescoreInBackground(cfg: ScannerConfig, doneMessage: (Int) -> String?) {
+        rescoreWork?.cancel()
+        rescoreWork = viewModelScope.launch {
             try {
                 val count = onDb { rescoreAll(cfg) }
                 refreshJobs()
-                _toastMessage.value = doneMessage(count)
+                doneMessage(count)?.let { _toastMessage.value = it }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 _toastMessage.value = "Re-score failed: ${e.message}"
-            } finally {
-                _busyMessage.value = null
             }
         }
     }
@@ -933,6 +1038,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun saveProfile(updated: CandidateProfile) {
         _profile.value = configRepo.saveProfile(updated)
         _toastMessage.value = "Profile saved"
+    }
+
+    /** Saves a profile with something removed from it, and offers Undo to put it back. */
+    fun deleteFromProfile(updated: CandidateProfile, label: String) {
+        val previous = _profile.value
+        _profile.value = configRepo.saveProfile(updated)
+        offerUndo(label) { _profile.value = configRepo.saveProfile(previous) }
     }
 
     fun auditProfileWithAi() {
