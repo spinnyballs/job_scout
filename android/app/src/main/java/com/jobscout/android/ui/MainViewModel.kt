@@ -752,7 +752,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val prev = job.status
         setStatusInBackground(job.id, newStatus)
         pendingUndo = { setStatusInBackground(job.id, prev) }
-        _undoLabel.value = "${job.title.take(26)} → ${newStatus.value}"
+        val shortTitle = if (job.title.length > 28) job.title.take(27).trimEnd() + "…" else job.title
+        _undoLabel.value = "$shortTitle moved to ${newStatus.displayLabel()}"
     }
 
     /**
