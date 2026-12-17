@@ -337,15 +337,15 @@ $contact
             )
             ).joinToString("\n")
 
-        val skillRows = tailored.tailoredSkills.entries.filter { it.value.isNotBlank() }
-            .joinToString("\n") { (cat, value) -> "  <tr><td class=\"k\">${esc(cat)}</td><td>${esc(value)}</td></tr>" }
+        val skills = tailored.tailoredSkills.entries.filter { it.value.isNotBlank() }
+            .joinToString("\n") { (cat, value) -> "<div class=\"skill\"><b>${esc(cat)}:</b> ${esc(value)}</div>" }
 
         val blocks = mapOf(
             "profile" to if (tailored.tailoredSummary.isBlank()) "" else "<p>${esc(tailored.tailoredSummary)}</p>",
             "experience" to experience,
             "education" to education,
             "projects" to projects,
-            "skills" to if (skillRows.isEmpty()) "" else "<table>\n$skillRows\n</table>"
+            "skills" to skills
         )
         val sections = CvTemplate.orderForPage(tailored.sectionOrder).mapNotNull { id ->
             val block = blocks[id].orEmpty()

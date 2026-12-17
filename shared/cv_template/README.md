@@ -50,8 +50,9 @@ The Android side is `CvTemplate.kt` (loading, section order rules) and `TailorSe
 
 Inside `.body`: Profile is one `<p>`; Education entries add `<div class="org">` and
 `<div class="sub">` lines; Projects entries are `<div class="role">` plus a list, then
-`<div class="entry sub"><b>Other projects:</b> …</div>`; Skills is a `<table>` of
-`<tr><td class="k">Category</td><td>items</td></tr>`. A section with nothing in it is left out.
+`<div class="entry sub"><b>Other projects:</b> …</div>`; Skills is one
+`<div class="skill"><b>Category:</b> items</div>` per category. A section with nothing in it
+is left out.
 
 The cover letter is the same `<header>`, then `.date`, `.subject`, `.salutation`, one `<p>`
 per paragraph and `.signoff` holding the closing line and `.sig-name`.
@@ -70,6 +71,19 @@ bottom. The rules, which both apps should apply the same way:
 To add a section, add it to `sections.json` and give both apps a block that renders it.
 Set `"required": false` to let the AI leave it off a CV.
 
-Keep the heading tab and the first line of content on the same baseline (`.body` padding in
-`cv.css`), and avoid wide gaps between items on one line. Both keep text copied out of the
-PDF in reading order, which applicant tracking systems rely on.
+## Keeping the text readable by software
+
+Applicant tracking systems copy the text out of the PDF, and many work from where the text
+sits on the page. Three rules keep each heading ahead of its own content:
+
+- Keep the heading tab and the first line of content on the same baseline (`.body` padding
+  in `cv.css`).
+- No tables or wide gaps between items on one line. Skills were a table at first; next to the
+  heading column it made `pdftotext` print the next heading in the middle of the skills.
+- Ligatures stay off (`base.css`), or "fi" can come out as one odd character.
+
+To check a change, build the CV in several section orders and run `pdftotext file.pdf -`,
+`pdftotext -raw file.pdf -` and pdfminer (`pdf2txt.py file.pdf`) over each PDF. With this
+layout the first two read every order correctly. pdfminer lists "Profile" and the next
+heading together, ahead of their text, when the section after the profile is a short one
+(Skills or Education). That comes from the headings having a column of their own.

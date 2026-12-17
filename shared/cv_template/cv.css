@@ -30,8 +30,9 @@ ul { padding-left: 11pt; margin-top: 1.5pt; list-style: square; }
 li { margin-bottom: 1pt; }
 li::marker { color: #14284b; font-size: 7pt; }
 
-table { width: 100%; border-collapse: collapse; break-inside: avoid; }
-td { border-bottom: 0.5pt solid #b9c0cb; padding: 2.5pt 6pt 2.5pt 0; vertical-align: top; }
-tr:first-child td { padding-top: 0; }
-tr:last-child td { border-bottom: 0; padding-bottom: 0; }
-td.k { width: 31mm; font-weight: 600; }
+/* Skills are plain rows of text, not a table: a table beside the heading column made
+   text extractors read the page out of order. */
+.skill { border-bottom: 0.5pt solid #b9c0cb; padding: 2.5pt 0; break-inside: avoid; }
+.skill:first-child { padding-top: 0; }
+.skill:last-child { border-bottom: 0; padding-bottom: 0; }
+.skill b { font-weight: 600; }

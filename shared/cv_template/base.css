@@ -12,7 +12,8 @@
 
 * { box-sizing: border-box; }
 html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-body { margin: 0; font-family: "IBM Plex Sans", Roboto, Arial, sans-serif; color: #14171c; }
+/* No ligatures: some text extractors copy "fi" out as one odd character, which breaks keyword matching. */
+body { margin: 0; font-family: "IBM Plex Sans", Roboto, Arial, sans-serif; color: #14171c; font-variant-ligatures: none; }
 h1, h2, p, ul { margin: 0; }
 
 header { border-top: 3pt solid #14284b; padding: 8pt 0; display: flex; justify-content: space-between; align-items: flex-end; gap: 14pt; }

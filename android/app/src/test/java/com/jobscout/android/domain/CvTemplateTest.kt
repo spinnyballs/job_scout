@@ -71,7 +71,7 @@ class CvTemplateTest {
             assertFalse("url(\"fonts/" in css)
             assertEquals(7, Regex("url\\(data:font/ttf;base64,").findAll(css).count())
         }
-        assertTrue("grid-template-columns" in CvTemplate.cvCss)
+        assertTrue("@page" in CvTemplate.cvCss)
         assertTrue(".salutation" in CvTemplate.coverLetterCss)
     }
 }
