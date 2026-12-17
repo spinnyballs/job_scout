@@ -9,6 +9,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -18,6 +19,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.jobscout.android.domain.sampleEntries
 import com.jobscout.android.model.CandidateProfile
 import com.jobscout.android.model.ExperienceItem
 import com.jobscout.android.model.ProfileAuditSuggestions
@@ -30,7 +32,9 @@ fun ProfileScreen(
     auditSuggestions: ProfileAuditSuggestions?,
     onSaveProfile: (CandidateProfile) -> Unit,
     onDeleteFromProfile: (CandidateProfile, String) -> Unit,
-    onRunAiAudit: () -> Unit
+    onRunAiAudit: () -> Unit,
+    generalCvBuilding: Boolean,
+    onOpenGeneralCv: (share: Boolean) -> Unit
 ) {
     var fullName by rememberSaveable(profile) { mutableStateOf(profile.fullName) }
     var phone by rememberSaveable(profile) { mutableStateOf(profile.phone) }
@@ -49,6 +53,17 @@ fun ProfileScreen(
     var editingOtherProjects by remember { mutableStateOf(false) }
     var editingExp by remember { mutableStateOf<Pair<Int?, ExperienceItem>?>(null) }
 
+    val bioDirty = fullName.trim() != profile.fullName.trim() ||
+        phone.trim() != profile.phone.trim() ||
+        email.trim() != profile.email.trim() ||
+        linkedin.trim() != profile.linkedin.trim() ||
+        website.trim() != profile.website.trim() ||
+        headline.trim() != profile.headline.trim() ||
+        baseSummary.trim() != profile.baseSummary.trim() ||
+        location.trim() != profile.location.trim() ||
+        workRights.trim() != profile.workRights.trim() ||
+        languages.trim() != profile.languages.trim()
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -56,6 +71,8 @@ fun ProfileScreen(
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        GeneralCvCard(profile, unsavedEdits = bioDirty, building = generalCvBuilding, onOpen = onOpenGeneralCv)
+
         // 1. AI Profile Suggestions ("What did I miss?")
         Card(
             modifier = Modifier.fillMaxWidth(),
@@ -164,17 +181,6 @@ fun ProfileScreen(
         }
 
         // 2. Bio & Header
-        val bioDirty = fullName.trim() != profile.fullName.trim() ||
-            phone.trim() != profile.phone.trim() ||
-            email.trim() != profile.email.trim() ||
-            linkedin.trim() != profile.linkedin.trim() ||
-            website.trim() != profile.website.trim() ||
-            headline.trim() != profile.headline.trim() ||
-            baseSummary.trim() != profile.baseSummary.trim() ||
-            location.trim() != profile.location.trim() ||
-            workRights.trim() != profile.workRights.trim() ||
-            languages.trim() != profile.languages.trim()
-
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Name, contact & bio", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -671,5 +677,46 @@ fun ProfileScreen(
             },
             dismissButton = { TextButton(onClick = { editingExp = null }) { Text("Cancel") } }
         )
+    }
+}
+
+/** A CV for no particular job, ready to open or hand to someone. */
+@Composable
+private fun GeneralCvCard(
+    profile: CandidateProfile,
+    unsavedEdits: Boolean,
+    building: Boolean,
+    onOpen: (share: Boolean) -> Unit
+) {
+    val hasName = profile.fullName.isNotBlank()
+    val sampleEntries = profile.sampleEntries()
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("General CV", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text(
+                "A PDF of your whole profile, not aimed at one job. Always up to date with what you've saved here, with no AI call. A copy goes to Downloads/JobScout.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            val warning = when {
+                !hasName -> "Add and save your full name below first."
+                sampleEntries.isNotEmpty() -> "Still has sample entries: ${sampleEntries.joinToString(", ")}. Edit or delete them before you hand it out."
+                unsavedEdits -> "Save your changes below to include them."
+                else -> null
+            }
+            warning?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Button(onClick = { onOpen(false) }, enabled = hasName && !building) {
+                    Text(if (building) "Making PDF…" else "Open")
+                }
+                OutlinedButton(onClick = { onOpen(true) }, enabled = hasName && !building) {
+                    Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Share")
+                }
+            }
+        }
     }
 }

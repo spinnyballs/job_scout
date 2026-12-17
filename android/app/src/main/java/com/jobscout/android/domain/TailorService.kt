@@ -5,6 +5,7 @@ import com.jobscout.android.model.JobRecord
 import com.jobscout.android.model.LLMFitAnalysis
 import com.jobscout.android.model.QABankEntry
 import com.jobscout.android.model.TailoredApplicationPayload
+import com.jobscout.android.model.TailoredExperienceBlock
 import com.jobscout.android.model.TailoredProjectBlock
 import com.jobscout.android.network.LlmProvider
 import kotlinx.serialization.encodeToString
@@ -154,6 +155,17 @@ object TailorService {
             .filter { it.id !in ids && key(it.name) !in names }
             .map { TailoredProjectBlock(projectId = it.id, name = it.name, bullets = it.bullets) }
     }
+
+    /** The whole profile as it is written, for a CV that isn't aimed at one job. */
+    fun generalPackage(profile: CandidateProfile) = TailoredApplicationPayload(
+        tailoredHeadline = profile.headline,
+        tailoredSummary = profile.baseSummary,
+        selectedExperiences = profile.experiences.map {
+            TailoredExperienceBlock(it.id, it.role, it.company, it.location, it.dates, it.bullets)
+        },
+        selectedProjects = withAllProjects(emptyList(), profile),
+        tailoredSkills = profile.skills.mapValues { (_, items) -> items.joinToString(", ") }
+    )
 
     private val AUDIT_SCHEMA_HINT = """
         {

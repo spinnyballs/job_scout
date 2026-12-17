@@ -103,6 +103,7 @@ fun JobScoutApp(vm: MainViewModel) {
     val config by vm.config.collectAsState()
     val profile by vm.profile.collectAsState()
     val profileAudit by vm.profileAudit.collectAsState()
+    val generalCvBuilding by vm.generalCvBuilding.collectAsState()
     val qaEntries by vm.qaEntries.collectAsState()
     val searchText by vm.searchText.collectAsState()
     val busyMessage by vm.busyMessage.collectAsState()
@@ -305,7 +306,9 @@ fun JobScoutApp(vm: MainViewModel) {
                                 auditSuggestions = profileAudit,
                                 onSaveProfile = { vm.saveProfile(it) },
                                 onDeleteFromProfile = { updated, label -> vm.deleteFromProfile(updated, label) },
-                                onRunAiAudit = { vm.auditProfileWithAi() }
+                                onRunAiAudit = { vm.auditProfileWithAi() },
+                                generalCvBuilding = generalCvBuilding,
+                                onOpenGeneralCv = { share -> vm.openGeneralCv(share) }
                             )
                             YouPage.ABOUT_ME -> AboutMeScreen(saved = aboutMe, onSave = { vm.saveAboutMe(it) })
                             YouPage.ANSWERS -> AnswerBankScreen(
