@@ -29,6 +29,9 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+/** SEEK refused a search outright (HTTP 403), so sending more searches won't help. */
+class SeekBlockedException(code: Int) : IllegalStateException("SEEK search HTTP $code")
+
 class SeekClient(private val requestDelayMs: Int = 220) {
 
     private val client = OkHttpClient.Builder()
@@ -104,6 +107,21 @@ query jobDetails(${'$'}jobId: ID!, ${'$'}jobDetailsViewedCorrelationId: String!,
                 countryCode = "AU"
             )
         )
+
+        /** The normal SEEK results page for a saved search, for opening in the browser or SEEK app. */
+        fun searchPageUrl(boardId: String, query: SearchQueryConfig): String {
+            val board = BOARDS[boardId] ?: BOARDS.getValue("seek_nz")
+            val url = "${board.jobUrlPrefix}s".toHttpUrl().newBuilder()
+                .addQueryParameter("keywords", query.keywords)
+            if (query.where.isNotBlank()) url.addQueryParameter("where", query.where)
+            if (query.dateRangeDays != null) url.addQueryParameter("daterange", query.dateRangeDays.toString())
+            if (!query.workType.isNullOrBlank()) url.addQueryParameter("worktype", query.workType)
+            if (query.salaryMin != null || query.salaryMax != null) {
+                url.addQueryParameter("salaryrange", "${query.salaryMin ?: 0}-${query.salaryMax ?: 999999}")
+                url.addQueryParameter("salarytype", "annual")
+            }
+            return url.build().toString()
+        }
 
         fun parseSeekUrlOrId(rawInput: String, defaultBoard: String = "seek_nz"): Pair<String, String> {
             val text = rawInput.trim()
@@ -194,6 +212,7 @@ query jobDetails(${'$'}jobId: ID!, ${'$'}jobDetailsViewedCorrelationId: String!,
                 .build()
 
             val bodyStr = client.newCall(req).execute().use { resp ->
+                if (resp.code == 403) throw SeekBlockedException(resp.code)
                 if (!resp.isSuccessful) throw IllegalStateException("SEEK search HTTP ${resp.code}")
                 resp.body?.string() ?: "{}"
             }

@@ -10,6 +10,8 @@ import re
 from typing import Any
 from urllib.parse import urlparse
 
+import httpx
+
 from .config import ConfigManager
 from .models import ExtractedJDMetadata, JobStatus, NormalizedJob, ScannerConfig, ScanRunSummary
 from .scoring import html_to_clean_text, score_job
@@ -251,6 +253,33 @@ class LiveScanState:
         }
 
 
+def scan_outcome(
+    summary: ScanRunSummary, queries_total: int, queries_failed: int, blocked: bool, first_error: str | None
+) -> tuple[str, str]:
+    """Return (stage, message) for a finished scan.
+
+    A scan that couldn't load anything is an error, so it never looks like SEEK had no matching jobs.
+    """
+    done = (
+        f"Scan complete — {summary.new_jobs} new, {summary.updated_jobs} updated, "
+        f"{summary.blocked_jobs} blocked."
+    )
+    if queries_total == 0:
+        return "error", "No searches are turned on, so there was nothing to scan."
+    if blocked and summary.total_fetched == 0:
+        return "error", (
+            "SEEK is blocking this app's searches, so no jobs could be loaded. "
+            "You can still add jobs with a SEEK link."
+        )
+    if blocked:
+        return "done", f"{done} SEEK then blocked the remaining searches."
+    if queries_failed >= queries_total and summary.total_fetched == 0:
+        return "error", f"Scan failed: {first_error}"
+    if queries_failed:
+        return "done", f"{done} {queries_failed} of {queries_total} searches failed."
+    return "done", done
+
+
 class ScannerOrchestrator:
     def __init__(self, store: JobStore, config_mgr: ConfigManager) -> None:
         self.store = store
@@ -294,6 +323,8 @@ class ScannerOrchestrator:
             try:
                 # 1. Collect & merge search results by external_id within this batch
                 batch: dict[str, NormalizedJob] = {}
+                queries_failed = 0
+                blocked = False
                 for idx, q in enumerate(enabled_queries, start=1):
                     self.state.message = f"[{idx}/{len(enabled_queries)}] Scanning '{q.name}'..."
                     try:
@@ -309,10 +340,16 @@ class ScannerOrchestrator:
                                 batch[item.external_id] = item
                         summary.queries_run += 1
                     except Exception as exc:
+                        queries_failed += 1
+                        blocked = isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 403
                         err = f"Query '{q.name}' failed: {exc}"
                         summary.errors.append(err)
                         self.state.errors.append(err)
                     self.state.queries_done = idx
+                    if blocked:
+                        # Once SEEK refuses, the other searches would only be refused too.
+                        break
+                first_search_error = summary.errors[0] if summary.errors else None
 
                 # 2. Enrich details for new listings (or existing ones missing description) & upsert
                 self.state.stage = "enriching"
@@ -394,10 +431,8 @@ class ScannerOrchestrator:
 
                 summary.finished_at = datetime.now(timezone.utc)
                 self.store.finish_scan_run(summary)
-                self.state.stage = "done"
-                self.state.message = (
-                    f"Scan complete — {summary.new_jobs} new, {summary.updated_jobs} updated, "
-                    f"{summary.blocked_jobs} blocked."
+                self.state.stage, self.state.message = scan_outcome(
+                    summary, len(enabled_queries), queries_failed, blocked, first_search_error
                 )
                 self.state.last_summary = summary.model_dump(mode="json")
                 return summary

@@ -2,6 +2,7 @@ package com.jobscout.android.ui
 
 import android.app.Application
 import android.content.Intent
+import android.net.Uri
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -351,6 +352,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun runScan(maxAutoSalaryProbes: Int = 6) {
         if (_scanProgress.value.isRunning) return
         ScanWorker.enqueue(getApplication(), maxAutoSalaryProbes)
+    }
+
+    /** Opens a saved search's normal results page in the SEEK app or browser. */
+    fun openSearchOnSeek(query: SearchQueryConfig) {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(SeekClient.searchPageUrl(_config.value.defaultBoard, query)))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { getApplication<Application>().startActivity(intent) }
+            .onFailure { _toastMessage.value = "Could not open SEEK. Is a browser installed?" }
     }
 
     fun requestPasteJdPrefill(url: String = "", jdText: String = "") {

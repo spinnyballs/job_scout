@@ -11,6 +11,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
@@ -48,6 +49,7 @@ import com.jobscout.android.model.JobRecord
 import com.jobscout.android.model.JobStatus
 import com.jobscout.android.model.ManualPastePrefill
 import com.jobscout.android.model.ScanProgress
+import com.jobscout.android.model.SearchQueryConfig
 import com.jobscout.android.ui.theme.JobScoutTheme
 import com.jobscout.android.ui.theme.scoreColor
 import com.jobscout.android.ui.theme.stageTint
@@ -80,6 +82,8 @@ data class TailorState(
 fun InboxScreen(
     jobs: List<JobRecord>,
     scanProgress: ScanProgress,
+    savedSearches: List<SearchQueryConfig>,
+    onOpenSearch: (SearchQueryConfig) -> Unit,
     searchText: String,
     tailor: TailorState,
     callbacks: JobListCallbacks,
@@ -132,7 +136,7 @@ fun InboxScreen(
             }
         }
 
-        ScanCard(scanProgress, onRunScan, onStopScan)
+        ScanCard(scanProgress, savedSearches, onRunScan, onStopScan, onOpenSearch)
 
         LazyColumn(
             state = listState,
@@ -144,7 +148,7 @@ fun InboxScreen(
                 item(key = "empty") {
                     EmptyState(
                         title = if (searchText.isBlank()) "You're all caught up" else "No new jobs match \"$searchText\"",
-                        body = "Scan for new SEEK roles, or add a job from a link or a pasted ad."
+                        body = "Open a search on SEEK and share the jobs you like to Job Scout, or add a job from a link or a pasted ad."
                     )
                 }
             }
@@ -332,9 +336,18 @@ private fun SearchField(text: String, onChange: (String) -> Unit, modifier: Modi
     )
 }
 
-/** Scan button, or live scan progress with Stop. */
+/**
+ * Scan button, or live scan progress with Stop. Below it, each saved search opens on SEEK
+ * itself, which works even when SEEK refuses the app's own scan.
+ */
 @Composable
-private fun ScanCard(scan: ScanProgress, onRunScan: () -> Unit, onStopScan: () -> Unit) {
+private fun ScanCard(
+    scan: ScanProgress,
+    savedSearches: List<SearchQueryConfig>,
+    onRunScan: () -> Unit,
+    onStopScan: () -> Unit,
+    onOpenSearch: (SearchQueryConfig) -> Unit
+) {
     val showResult = !scan.isRunning && (scan.stage == "done" || scan.stage == "error")
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -352,7 +365,8 @@ private fun ScanCard(scan: ScanProgress, onRunScan: () -> Unit, onStopScan: () -
                         else -> "Look for new jobs on SEEK"
                     },
                     style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 2,
+                    color = if (showResult && scan.stage == "error") MaterialTheme.colorScheme.error else Color.Unspecified,
+                    maxLines = if (showResult) 5 else 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .weight(1f)
@@ -378,6 +392,31 @@ private fun ScanCard(scan: ScanProgress, onRunScan: () -> Unit, onStopScan: () -
                     LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth().padding(end = 8.dp))
                 } else {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(end = 8.dp))
+                }
+            }
+            if (savedSearches.isNotEmpty()) {
+                Text(
+                    "Or open a search on SEEK and share jobs to Job Scout",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    savedSearches.forEach { query ->
+                        AssistChip(
+                            onClick = { onOpenSearch(query) },
+                            label = { Text(query.name) },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.OpenInNew,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(AssistChipDefaults.IconSize)
+                                )
+                            }
+                        )
+                    }
                 }
             }
         }

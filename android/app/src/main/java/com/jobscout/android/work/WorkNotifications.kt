@@ -85,8 +85,8 @@ internal object WorkNotifications {
         }
     }
 
-    fun showScanResult(context: Context, text: String) =
-        showResult(context, ID_SCAN_RESULT, "Job scan finished", text)
+    fun showScanResult(context: Context, text: String, failed: Boolean) =
+        showResult(context, ID_SCAN_RESULT, if (failed) "Job scan failed" else "Job scan finished", text)
 
     fun showTailorResult(context: Context, jobId: Long, text: String) =
         showResult(context, ID_TAILOR_RESULT_BASE + (jobId % 100_000).toInt(), "AI tailoring finished", text)
