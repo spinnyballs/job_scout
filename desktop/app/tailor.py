@@ -126,6 +126,12 @@ def _split_cover_letter_sections(body_text: str, full_name: str) -> tuple[str, l
     return salutation, cleaned_paragraphs, closing
 
 
+def contact_line(profile: CandidateProfile) -> str:
+    """Contact details for the document header, leaving out any that aren't filled in."""
+    parts = (profile.phone, profile.email, profile.location, profile.linkedin, profile.website)
+    return " · ".join(html.escape(p.strip()) for p in parts if p.strip())
+
+
 def render_cv_html(profile: CandidateProfile, tailored: TailoredApplicationPayload) -> str:
     """Render an ATS-clean, single/two-page engineering CV with crisp typography."""
     exp_html = []
@@ -227,7 +233,7 @@ def render_cv_html(profile: CandidateProfile, tailored: TailoredApplicationPaylo
     <h1>{html.escape(profile.full_name.upper())}</h1>
     <div class="headline">{html.escape(tailored.tailored_headline)}</div>
     <div class="contact">
-      {html.escape(profile.phone)} · {html.escape(profile.email)} · {html.escape(profile.location)} · {html.escape(profile.linkedin)}<br/>
+      {contact_line(profile)}<br/>
       <strong>Work Rights:</strong> {html.escape(profile.work_rights)} | <strong>Languages:</strong> {html.escape(profile.languages)}
     </div>
   </div>
@@ -306,7 +312,7 @@ def render_cover_letter_html(
     <h1>{html.escape(profile.full_name.upper())}</h1>
     {f'<div class="headline">{html.escape(subtitle)}</div>' if subtitle else ''}
     <div class="contact">
-      {html.escape(profile.phone)} · {html.escape(profile.email)} · {html.escape(profile.location)} · {html.escape(profile.linkedin)}
+      {contact_line(profile)}
     </div>
   </div>
   <div class="date">{html.escape(date_str)}</div>

@@ -1,6 +1,7 @@
 package com.jobscout.android.domain
 
 import android.content.Context
+import com.jobscout.android.data.AboutMeStore
 import com.jobscout.android.data.ConfigRepository
 import com.jobscout.android.data.JobDatabase
 import com.jobscout.android.data.JobStore
@@ -68,7 +69,7 @@ class TailorRunner(context: Context) {
                 val profile = configRepo.loadProfile()
                 profile.requireName() // before paying for the AI call
                 val qa = onDb { listQaEntries() }
-                val generated = TailorService.generateTailoredPackage(provider, profile, rec, qa, extraAngle)
+                val generated = TailorService.generateTailoredPackage(provider, profile, rec, qa, AboutMeStore(app).load(), extraAngle)
                 val model = provider.currentModelName()
 
                 // Phase 1: Immediately persist the tailored JSON in SQLite BEFORE rendering PDFs

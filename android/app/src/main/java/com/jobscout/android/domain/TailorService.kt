@@ -49,17 +49,20 @@ object TailorService {
     suspend fun analyzeFit(
         provider: LlmProvider,
         profile: CandidateProfile,
-        job: JobRecord
+        job: JobRecord,
+        aboutMe: String
     ): LLMFitAnalysis {
         val systemPrompt = "You are a candid, technically sharp Electrical & Electronics Engineering hiring advisor in New Zealand. " +
             "Assess candidate fit strictly against the provided Verified Candidate Profile. " +
             "Do NOT exaggerate or assume unstated experience. Note gaps honestly (e.g., if the job asks for 5+ yrs " +
-            "commercial experience, EWRB licence, or specialized tools not in the candidate's profile)."
+            "commercial experience, EWRB licence, or specialized tools not in the candidate's profile). " +
+            "If the candidate's own notes rule something out (such as hours, pay or type of work), say clearly where this job conflicts with them."
 
         val userPrompt = buildString {
             appendLine("### VERIFIED CANDIDATE PROFILE (JSON)")
             appendLine(json.encodeToString(profile))
             appendLine()
+            append(AboutMe.promptSection(aboutMe))
             appendLine("### TARGET JOB")
             appendLine("Title: ${job.title}")
             appendLine("Company: ${job.company}")
@@ -86,6 +89,7 @@ object TailorService {
         profile: CandidateProfile,
         job: JobRecord,
         qaEntries: List<QABankEntry>,
+        aboutMe: String,
         extraAngle: String = ""
     ): TailoredApplicationPayload {
         val rulesBlock = profile.strictTruthRules.joinToString("\n") { "- $it" }
@@ -94,6 +98,7 @@ object TailorService {
             appendLine("STRICT ANTI-HALLUCINATION RULES:")
             appendLine(rulesBlock)
             appendLine("- Keep the CV crisp and tightly formatted so it fits cleanly onto ONE A4 page (select top 3 most relevant projects, keep bullets punchy).")
+            if (aboutMe.isNotBlank()) appendLine("- ${AboutMe.WRITING_RULE}")
             append("- Cover letter must be crisp, human, specific to the employer's actual product/domain, and 220–320 words.")
         }
 
@@ -105,6 +110,7 @@ object TailorService {
             appendLine("### VERIFIED CANDIDATE PROFILE")
             appendLine(json.encodeToString(profile))
             appendLine()
+            append(AboutMe.promptSection(aboutMe))
             appendLine("### CANONICAL SCREENING Q&A MEMORY BANK")
             appendLine(json.encodeToString(qaSummary))
             appendLine()
@@ -222,7 +228,7 @@ object TailorService {
 
     /** Contact details for the document header, leaving out any that aren't filled in. */
     private fun contactLine(profile: CandidateProfile): String =
-        listOf(profile.phone, profile.email, profile.location, profile.linkedin)
+        listOf(profile.phone, profile.email, profile.location, profile.linkedin, profile.website)
             .filter { it.isNotBlank() }
             .joinToString(" · ") { esc(it.trim()) }
 

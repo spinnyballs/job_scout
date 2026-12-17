@@ -64,4 +64,12 @@ class ProfileDetailsTest {
             assertEquals(signOff, 1, Regex("Kind regards").findAll(html).count())
         }
     }
+
+    @Test
+    fun aPersonalSiteShowsOnBothDocumentsOnlyWhenSet() {
+        val withSite = mine.copy(website = "samtaylor.nz")
+        assertTrue("Auckland, New Zealand · samtaylor.nz" in TailorService.renderCvHtml(withSite, letter("x")))
+        assertTrue("Auckland, New Zealand · samtaylor.nz" in TailorService.renderCoverLetterHtml(withSite, letter("x"), "Role", "Acme"))
+        assertEquals("", bundled.website)
+    }
 }

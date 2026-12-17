@@ -11,6 +11,10 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
+/** What the person chose when a chat reply offered a note for About me. */
+@Serializable
+enum class NoteChoice { PENDING, SAVED, DECLINED }
+
 /** One message in a job's CV / cover letter chat. Saved per job, see [com.jobscout.android.data.DraftChatStore]. */
 @Serializable
 data class DraftChatMessage(
@@ -23,6 +27,9 @@ data class DraftChatMessage(
     @SerialName("previous_draft") val previousDraft: TailoredApplicationPayload? = null,
     val undone: Boolean = false,
     val failed: Boolean = false,
+    /** A lasting preference the AI offered to remember for every job. Only saved if the person says so. */
+    @SerialName("note_suggestion") val noteSuggestion: String? = null,
+    @SerialName("note_choice") val noteChoice: NoteChoice = NoteChoice.PENDING,
     @SerialName("est_cost_usd") val estCostUsd: Double? = null,
     @SerialName("est_tokens") val estTokens: Int? = null,
     val model: String? = null
@@ -42,7 +49,8 @@ data class DraftChatReply(
     @SerialName("tailored_skills") val tailoredSkills: Map<String, String>? = null,
     @SerialName("cover_letter_subject") val coverLetterSubject: String? = null,
     @SerialName("cover_letter_body") val coverLetterBody: String? = null,
-    @SerialName("suggested_screening_answers") val suggestedScreeningAnswers: Map<String, String>? = null
+    @SerialName("suggested_screening_answers") val suggestedScreeningAnswers: Map<String, String>? = null,
+    @SerialName("remember_note") val rememberNote: String? = null
 ) {
     /** Applies the changed parts to [draft]; returns the new draft and the names of what changed. */
     fun applyTo(draft: TailoredApplicationPayload): Pair<TailoredApplicationPayload, List<String>> {
@@ -82,7 +90,8 @@ object DraftChatService {
           "tailored_skills": {"Category": "comma-separated items"} or null,
           "cover_letter_subject": "string or null",
           "cover_letter_body": "string or null",
-          "suggested_screening_answers": {"Exact question text": "Draft answer"} or null
+          "suggested_screening_answers": {"Exact question text": "Draft answer"} or null,
+          "remember_note": "string or null"
         }
     """.trimIndent()
 
@@ -93,7 +102,8 @@ object DraftChatService {
         job: JobRecord,
         draft: TailoredApplicationPayload?,
         history: List<DraftChatMessage>,
-        message: String
+        message: String,
+        aboutMe: String
     ): Prompt {
         val rules = profile.strictTruthRules.joinToString("\n") { "- $it" }
         val system = buildString {
@@ -105,6 +115,10 @@ object DraftChatService {
             appendLine("- Put your answer to the candidate in \"reply\": plain, friendly, under 120 words, no markdown.")
             appendLine("- Only when the candidate asks for a change to the draft, return the COMPLETE new value of each part you changed. Leave every other part null.")
             appendLine("- Keep the CV fitting one A4 page and the cover letter 220-320 words.")
+            appendLine("- \"remember_note\" is normally null. Use it only when the candidate's NEW message states a lasting preference that would matter for other jobs too (e.g. \"I won't take night shifts\"), or asks you to remember something.")
+            appendLine("- Write that note as one short first-person sentence using only what the candidate said. Never take it from the job ad, never guess, and skip anything already in their notes or only about this job.")
+            appendLine("- The app asks the candidate whether to save the note, so never say it has been saved.")
+            if (aboutMe.isNotBlank()) appendLine("- ${AboutMe.WRITING_RULE}")
             if (draft == null) {
                 append("- There is no draft yet, so you cannot change one: leave every part null and help the candidate decide what to emphasise.")
             } else {
@@ -115,6 +129,7 @@ object DraftChatService {
             appendLine("### VERIFIED CANDIDATE PROFILE")
             appendLine(json.encodeToString(profile))
             appendLine()
+            append(AboutMe.promptSection(aboutMe))
             appendLine("### TARGET JOB")
             appendLine("Title: ${job.title}")
             appendLine("Company: ${job.company}")

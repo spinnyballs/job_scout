@@ -36,6 +36,7 @@ fun ProfileScreen(
     var phone by rememberSaveable(profile) { mutableStateOf(profile.phone) }
     var email by rememberSaveable(profile) { mutableStateOf(profile.email) }
     var linkedin by rememberSaveable(profile) { mutableStateOf(profile.linkedin) }
+    var website by rememberSaveable(profile) { mutableStateOf(profile.website) }
     var headline by rememberSaveable(profile) { mutableStateOf(profile.headline) }
     var baseSummary by rememberSaveable(profile) { mutableStateOf(profile.baseSummary) }
     var location by rememberSaveable(profile) { mutableStateOf(profile.location) }
@@ -167,6 +168,7 @@ fun ProfileScreen(
             phone.trim() != profile.phone.trim() ||
             email.trim() != profile.email.trim() ||
             linkedin.trim() != profile.linkedin.trim() ||
+            website.trim() != profile.website.trim() ||
             headline.trim() != profile.headline.trim() ||
             baseSummary.trim() != profile.baseSummary.trim() ||
             location.trim() != profile.location.trim() ||
@@ -213,6 +215,14 @@ fun ProfileScreen(
                     singleLine = true
                 )
                 OutlinedTextField(
+                    value = website,
+                    onValueChange = { website = it },
+                    label = { Text("Personal website (optional)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true
+                )
+                OutlinedTextField(
                     value = headline,
                     onValueChange = { headline = it },
                     label = { Text("Headline") },
@@ -253,6 +263,7 @@ fun ProfileScreen(
                                 phone = phone.trim(),
                                 email = email.trim(),
                                 linkedin = linkedin.trim(),
+                                website = website.trim(),
                                 headline = headline.trim(),
                                 baseSummary = baseSummary.trim(),
                                 location = location.trim(),
