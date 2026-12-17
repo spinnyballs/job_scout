@@ -41,6 +41,7 @@ import com.jobscout.android.model.ScannerConfig
 import com.jobscout.android.model.SearchQueryConfig
 import com.jobscout.android.network.DesktopNotPairedException
 import com.jobscout.android.network.LlmProviderRegistry
+import com.jobscout.android.network.PairingQr
 import com.jobscout.android.network.SeekClient
 import com.jobscout.android.network.SyncClient
 import com.jobscout.android.domain.TailorStep
@@ -1209,10 +1210,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (code.isNotEmpty()) {
             val previousBusy = _busyMessage.value
             _busyMessage.value = "Pairing with Desktop…"
-            val deviceName = listOf(android.os.Build.MANUFACTURER, android.os.Build.MODEL)
-                .filter { !it.isNullOrBlank() }
-                .joinToString(" ")
-            val token = SyncClient.pairWithDesktop(normalizedUrl, code, deviceName)
+            val token = SyncClient.pairWithDesktop(normalizedUrl, code, phoneName())
             configRepo.setDesktopSyncToken(token)
             _desktopPaired.value = true
             _busyMessage.value = previousBusy
@@ -1220,9 +1218,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         return configRepo.getDesktopSyncToken().ifBlank {
             throw DesktopNotPairedException(
-                "Not paired yet. On Desktop open Phone Sync, choose Pair a phone, and enter the code here."
+                "Not paired yet. On your PC open You > Phone sync, choose Show QR code, and tap Scan QR code here."
             )
         }
+    }
+
+    /** How this phone is listed under Paired phones on the PC. */
+    private fun phoneName(): String =
+        listOf(android.os.Build.MANUFACTURER, android.os.Build.MODEL)
+            .filter { !it.isNullOrBlank() }
+            .joinToString(" ")
+
+    /**
+     * Pair with the PC from the QR code on its Phone sync page: read the code and the PC's
+     * addresses, pair with the first address that answers, and remember it for Sync now.
+     */
+    fun pairWithDesktopFromQr(scanned: String) {
+        launchBusy {
+            _busyMessage.value = "Linking with your PC…"
+            try {
+                val qr = PairingQr.parse(scanned)
+                val (url, token) = SyncClient.pairWithFirstReachable(qr.urls, qr.code, phoneName())
+                configRepo.setDesktopSyncUrl(url)
+                _desktopSyncUrl.value = url
+                configRepo.setDesktopSyncToken(token)
+                _desktopPaired.value = true
+                _lastSyncSummary.value = null
+                _toastMessage.value = "Linked with your PC at ${url.removePrefix("http://")}. Tap Sync now to send your jobs."
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                val err = "Linking failed: ${e.message}"
+                _lastSyncSummary.value = err
+                _toastMessage.value = err
+            } finally {
+                _busyMessage.value = null
+            }
+        }
+    }
+
+    /** A note from the QR scanner: it is downloading, could not open, or read nothing useful. */
+    fun showSyncNotice(message: String) {
+        _toastMessage.value = message
     }
 
     private fun forgetDesktopPairing() {

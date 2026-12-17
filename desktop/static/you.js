@@ -978,11 +978,30 @@ ACTIONS["preset-remove"] = (el) => {
 // ---------- Phone sync ----------
 
 let _pairTimer = null;
+// The QR code for the pairing code on screen, fetched once per code so re-drawing the page every
+// few seconds doesn't flicker. { code, svg, error }
+let _pairQr = { code: null, svg: "", error: "" };
+
+async function loadSyncInfo() {
+  Y.model = await api("/api/sync/info");
+  const pairing = Y.model.pairing && Y.model.pairing.active ? Y.model.pairing : null;
+  if (!pairing) {
+    _pairQr = { code: null, svg: "", error: "" };
+    return;
+  }
+  if (_pairQr.code === pairing.code) return;
+  try {
+    const qr = await api("/api/sync/pairing/qr");
+    _pairQr = { code: pairing.code, svg: qr.svg || "", error: "" };
+  } catch (err) {
+    _pairQr = { code: pairing.code, svg: "", error: err.message || String(err) };
+  }
+}
 
 PAGES["phone-sync"] = {
   title: "Phone sync",
   async load() {
-    Y.model = await api("/api/sync/info");
+    await loadSyncInfo();
     clearInterval(_pairTimer);
     _pairTimer = setInterval(async () => {
       if (Y.page !== "phone-sync" || S.view !== "you") {
@@ -990,10 +1009,13 @@ PAGES["phone-sync"] = {
         return;
       }
       if (!Y.model.pairing || !Y.model.pairing.active) return;
+      const before = new Set((Y.model.devices || []).map((d) => d.id));
       try {
-        Y.model = await api("/api/sync/info");
+        await loadSyncInfo();
         refreshYouPage();
         loadYouSummary();
+        const added = (Y.model.devices || []).filter((d) => !before.has(d.id));
+        if (added.length) toast(`${added[added.length - 1].name || "Your phone"} is paired. Tap Sync now on the phone to send your jobs.`);
       } catch (err) {
         /* try again next time */
       }
@@ -1018,15 +1040,27 @@ PAGES["phone-sync"] = {
         m.enabled
           ? `<div class="item">
                <div class="item-head"><strong class="grow">Pair a phone</strong>
-                 ${pairing ? `<button class="btn sm" type="button" data-action="pair-cancel">Cancel</button>` : `<button class="btn sm tonal" type="button" data-action="pair-start">Show a pairing code</button>`}
+                 ${pairing ? `<button class="btn sm" type="button" data-action="pair-cancel">Cancel</button>` : `<button class="btn sm tonal" type="button" data-action="pair-start">Show QR code</button>`}
                </div>
                ${
                  pairing
-                   ? `<div class="pair-code" aria-label="Pairing code">${esc(m.pairing.code)}</div>
-                      <p class="muted small" style="text-align:center">Works once, for the next ${Math.ceil(m.pairing.expires_in / 60)} min.</p>
-                      <p>On your phone open You, then Desktop sync, and enter this code with one of these addresses:</p>
-                      ${urls.length ? urls.map((u) => `<div class="code">${esc(u)}</div>`).join("") : `<div class="panel warn">This computer doesn't seem to be on a network.</div>`}`
-                   : `<p class="muted small">Both devices need to be on the same Wi-Fi.</p>`
+                   ? `<div class="pair-box">
+                        ${
+                          _pairQr.svg
+                            ? `<div class="pair-qr" role="img" aria-label="QR code for pairing your phone">${_pairQr.svg}</div>`
+                            : _pairQr.error && urls.length
+                              ? `<div class="pair-qr empty muted small">${esc(_pairQr.error)}</div>`
+                              : ""
+                        }
+                        <div class="stack grow">
+                          <p><strong>Scan this with your phone.</strong> In Job Scout on the phone open You, then Desktop sync, and tap Scan QR code.</p>
+                          <p class="muted small">Can't scan? Type this code and one of the addresses below on the phone instead.</p>
+                          <div class="pair-code" aria-label="Pairing code">${esc(m.pairing.code)}</div>
+                          ${urls.length ? urls.map((u) => `<div class="code">${esc(u)}</div>`).join("") : `<div class="panel warn">This computer doesn't seem to be on a network.</div>`}
+                          <p class="muted small">Works once, for the next ${Math.ceil(m.pairing.expires_in / 60)} min. Both devices need to be on the same Wi-Fi.</p>
+                        </div>
+                      </div>`
+                   : `<p class="muted small">Shows a QR code for your phone to scan. Both devices need to be on the same Wi-Fi.</p>`
                }
              </div>
              <div class="item">
@@ -1052,7 +1086,7 @@ document.addEventListener("change", async (e) => {
   if (e.target.id !== "sync-on") return;
   try {
     await api("/api/sync/enable", { method: "POST", body: { enabled: e.target.checked } });
-    Y.model = await api("/api/sync/info");
+    await loadSyncInfo();
     refreshYouPage();
     loadYouSummary();
     toast(e.target.checked ? "Phone sync is on." : "Phone sync is off. Paired phones can't connect until you turn it back on.");
@@ -1063,7 +1097,7 @@ document.addEventListener("change", async (e) => {
 ACTIONS["pair-start"] = async () => {
   try {
     await api("/api/sync/pairing/start", { method: "POST" });
-    Y.model = await api("/api/sync/info");
+    await loadSyncInfo();
     refreshYouPage();
   } catch (err) {
     toastError(err);
@@ -1072,7 +1106,7 @@ ACTIONS["pair-start"] = async () => {
 ACTIONS["pair-cancel"] = async () => {
   try {
     await api("/api/sync/pairing/cancel", { method: "POST" });
-    Y.model = await api("/api/sync/info");
+    await loadSyncInfo();
     refreshYouPage();
   } catch (err) {
     toastError(err);
@@ -1088,7 +1122,7 @@ ACTIONS["pair-revoke"] = async (el) => {
   if (!ok) return;
   try {
     await api(`/api/sync/devices/${encodeURIComponent(el.dataset.id)}`, { method: "DELETE" });
-    Y.model = await api("/api/sync/info");
+    await loadSyncInfo();
     refreshYouPage();
     loadYouSummary();
     toast("Phone removed.");

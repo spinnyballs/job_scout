@@ -27,6 +27,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 data class DesktopSyncResult(
@@ -46,6 +47,9 @@ data class DesktopSyncResult(
 /** Desktop refused the request because this phone isn't paired (or its pairing was removed). */
 class DesktopNotPairedException(message: String) : Exception(message)
 
+/** None of the PC's addresses answered. */
+class DesktopUnreachableException(message: String) : Exception(message)
+
 object SyncClient {
 
     private val json = Json {
@@ -57,6 +61,12 @@ object SyncClient {
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
+        .build()
+
+    // For trying the PC's addresses from a QR code one after another: give up on a wrong one fast.
+    private val probeClient = client.newBuilder()
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
         .build()
 
     fun normalizeBaseUrl(rawUrl: String): String {
@@ -75,7 +85,7 @@ object SyncClient {
         }.getOrNull() ?: "HTTP $code"
 
     /**
-     * Swap the 6-digit code shown on Desktop (Phone Sync > Pair a phone) for a device token.
+     * Swap the 6-digit code shown on the PC (You > Phone sync > Show QR code) for a device token.
      * The code works once; the returned token goes on every later sync request.
      */
     suspend fun pairWithDesktop(
@@ -83,7 +93,37 @@ object SyncClient {
         pairingCode: String,
         deviceName: String
     ): String = withContext(Dispatchers.IO) {
-        val baseUrl = normalizeBaseUrl(rawUrl)
+        pairAt(client, normalizeBaseUrl(rawUrl), pairingCode, deviceName)
+    }
+
+    /**
+     * Pair using the addresses from the PC's QR code: try each in turn and keep the first that
+     * answers. Returns that address and the device token.
+     *
+     * Only an address that can't be reached moves on to the next one. Once the PC answers (even
+     * with "wrong code" or "expired"), that answer is final, so a used code is never sent twice.
+     */
+    suspend fun pairWithFirstReachable(
+        urls: List<String>,
+        pairingCode: String,
+        deviceName: String
+    ): Pair<String, String> = withContext(Dispatchers.IO) {
+        require(urls.isNotEmpty()) { "No address for your PC." }
+        for (url in urls) {
+            val baseUrl = normalizeBaseUrl(url)
+            try {
+                return@withContext baseUrl to pairAt(probeClient, baseUrl, pairingCode, deviceName)
+            } catch (e: IOException) {
+                // Not reachable from here (another network adapter, VPN, or off): try the next one.
+            }
+        }
+        val tried = urls.joinToString(" or ") { it.removePrefix("http://") }
+        throw DesktopUnreachableException(
+            "Couldn't reach your PC at $tried. Check that this phone is on the same Wi-Fi as the PC and that Job Scout is open there."
+        )
+    }
+
+    private fun pairAt(http: OkHttpClient, baseUrl: String, pairingCode: String, deviceName: String): String {
         val payload = buildJsonObject {
             put("code", pairingCode.trim())
             put("device_name", deviceName)
@@ -92,7 +132,7 @@ object SyncClient {
             .url("$baseUrl/api/sync/pair")
             .post(payload.toString().toRequestBody("application/json".toMediaType()))
             .build()
-        client.newCall(req).execute().use { resp ->
+        return http.newCall(req).execute().use { resp ->
             val text = resp.body?.string() ?: "{}"
             if (!resp.isSuccessful) {
                 throw IllegalStateException("Pairing failed: ${errorDetail(resp.code, text)}")
