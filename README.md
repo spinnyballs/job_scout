@@ -7,6 +7,7 @@ A self-hosted desktop dashboard (**FastAPI + Playwright**) and companion **Andro
 ## Repository Structure
 
 - [`desktop/`](desktop/) — Python FastAPI web dashboard, SEEK scanner, Paste JD importer (LinkedIn/Indeed/company sites), hidden salary binary-search prober, parallel AI CV/Cover Letter tailoring queue, Playwright SEEK Quick Apply copilot, and bidirectional Phone Wi-Fi Sync server with live SEEK expiry checks.
+- [`chrome-extension/`](chrome-extension/) — One-click Chrome extension that sends the SEEK job ad open in Chrome to the desktop dashboard, without the scanner asking SEEK for anything. Install it unpacked; steps in its README.
 - [`android/`](android/) — Native Kotlin + Jetpack Compose Android companion app with SEEK link/share-sheet & Paste JD import, unified pipeline categories & swipe triage, resilient SSE-streaming LLM tailoring, on-device A4 PDF rendering (including zero-API-cost rebuild from saved text), Q&A memory, and bidirectional LAN Wi-Fi Sync with Desktop.
 
 ## Quick Start (Desktop — One-Click Auto Setup)

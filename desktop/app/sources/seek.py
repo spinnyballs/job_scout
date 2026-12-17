@@ -5,7 +5,7 @@ import asyncio
 import re
 import uuid
 from typing import Any, AsyncIterator
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 import httpx
 
@@ -179,6 +179,45 @@ def parse_seek_url_or_id(raw_input: str, default_board: str = "seek_nz") -> tupl
     raise ValueError(
         "Could not find a SEEK job ID in that link. Paste a URL like https://www.seek.co.nz/job/12345678 or a numeric ID."
     )
+
+
+_SEEK_HOSTS = {
+    "seek.co.nz": "seek_nz",
+    "nz.seek.com": "seek_nz",
+    "seek.com.au": "seek_au",
+    "au.seek.com": "seek_au",
+}
+
+
+def parse_seek_job_page(url: str) -> tuple[str, str]:
+    """(source_id, job id) of a SEEK job ad page open in a browser: a /job/<id> page, or search
+    results with the ad open beside them (?jobId=<id>). Anything that isn't SEEK is refused."""
+    try:
+        parts = urlsplit((url or "").strip())
+    except ValueError:
+        parts = None
+    host = (parts.hostname or "").lower() if parts else ""
+    if host.startswith("www."):
+        host = host[4:]
+    board = _SEEK_HOSTS.get(host)
+    if not parts or parts.scheme != "https" or not board:
+        raise ValueError("That page isn't on SEEK. Open a job ad on SEEK and try again.")
+    m = re.search(r"/job/(\d{6,12})(?:[/?#]|$)", parts.path + "/") or re.search(
+        r"(?:^|&)jobId=(\d{6,12})(?:&|$)", parts.query
+    )
+    if not m:
+        raise ValueError("Open one job ad on SEEK first, so its address has the job number in it.")
+    return board, m.group(1)
+
+
+def seek_job_url(source_id: str, external_id: str) -> str:
+    """The job's own page on SEEK, the same address the scanner stores."""
+    prefix = {"seek_nz": SeekNZAdapter.job_url_prefix, "seek_au": SeekAUAdapter.job_url_prefix}[source_id]
+    return f"{prefix}/{external_id}"
+
+
+def looks_like_agency(company: str) -> bool:
+    return _looks_like_agency(company)
 
 
 class _BaseSeekAdapter(JobBoardAdapter):

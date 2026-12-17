@@ -1,0 +1,106 @@
+/* Same colours as the Job Scout dashboard (desktop/static/styles.css): dark first, light when the system is light. */
+:root {
+  --bg: #0f1117;
+  --surface: #171b24;
+  --border: #2b3245;
+  --text: #e6ebf5;
+  --muted: #93a0b8;
+  --accent: #4f8cff;
+  --on-accent: #0b1220;
+  --accent-container: #1c2b4a;
+  --on-accent-container: #d6e3ff;
+  --error: #f87171;
+  --error-container: #3a1d1d;
+  --on-error-container: #fca5a5;
+  --warn-container: #2a2113;
+  --warn: #fbd38d;
+  --score-strong: #4ade80;
+  --score-strong-bg: #12301e;
+  --score-mid: #8ab4ff;
+  --score-mid-bg: #16233d;
+  --score-weak: #93a0b8;
+  --score-weak-bg: #1e2330;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #f6f8fc;
+    --surface: #ffffff;
+    --border: #cbd2de;
+    --text: #111827;
+    --muted: #4b5563;
+    --accent: #2563eb;
+    --on-accent: #ffffff;
+    --accent-container: #dce7ff;
+    --on-accent-container: #0b2a6b;
+    --error: #b91c1c;
+    --error-container: #fde2e2;
+    --on-error-container: #7f1d1d;
+    --warn: #92400e;
+    --warn-container: #fef3c7;
+    --score-strong: #15803d;
+    --score-mid: #1d4ed8;
+    --score-weak: #64748b;
+    --score-strong-bg: #dcfce7;
+    --score-mid-bg: #dce7ff;
+    --score-weak-bg: #e5e7eb;
+  }
+}
+
+* { box-sizing: border-box; }
+
+body {
+  width: 340px;
+  margin: 0;
+  padding: 14px 16px 16px;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.45 "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+}
+
+header { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+.mark {
+  width: 28px; height: 28px; border-radius: 8px;
+  background: var(--accent); color: var(--on-accent);
+  display: grid; place-items: center; font-weight: 700; font-size: 12px; letter-spacing: 0.5px;
+}
+.name { font-weight: 600; }
+
+h1 { font-size: 15px; margin: 0 0 2px; }
+p { margin: 0 0 10px; }
+.muted { color: var(--muted); }
+.small { font-size: 12.5px; }
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px;
+  margin-bottom: 12px;
+}
+.job-title { font-weight: 600; margin-bottom: 2px; }
+.row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+
+.chip {
+  display: inline-block; padding: 2px 8px; border-radius: 999px;
+  font-size: 12px; font-weight: 600;
+}
+.chip.strong { background: var(--score-strong-bg); color: var(--score-strong); }
+.chip.mid { background: var(--score-mid-bg); color: var(--score-mid); }
+.chip.weak { background: var(--score-weak-bg); color: var(--score-weak); }
+
+.note { border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; font-size: 13px; }
+.note.ok { background: var(--accent-container); color: var(--on-accent-container); }
+.note.bad { background: var(--error-container); color: var(--on-error-container); }
+.note.warn { background: var(--warn-container); color: var(--warn); }
+
+.actions { display: flex; flex-direction: column; gap: 8px; }
+button {
+  font: inherit; font-weight: 600; cursor: pointer;
+  border-radius: 999px; padding: 8px 14px;
+  border: 1px solid var(--border); background: transparent; color: var(--text);
+}
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+button:disabled { opacity: 0.6; cursor: default; }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+code { font-size: 12px; }

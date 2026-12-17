@@ -14,7 +14,7 @@ from typing import Any
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 import json
 
@@ -35,7 +35,7 @@ from .models import (
 from .phone_sync import PairingError, PhoneSyncAuth, is_loopback_host
 from .profile import AboutMe, ProfileManager, SecretsManager, require_name, sample_leftovers, without_sample_details
 from .scanner import ScannerOrchestrator
-from .security import is_dashboard_request
+from .security import may_use_dashboard
 from .sources import list_adapters
 from .sources.seek import search_page_url
 from .storage import JobStore
@@ -100,8 +100,9 @@ async def restrict_lan_access(request: Request, call_next):
             status_code=403,
             content={"detail": "Only Phone Sync is reachable from other devices. Open the dashboard on this computer."},
         )
-    if not is_dashboard_request(request.headers.get("host"), request.headers.get("origin")):
-        # Another website open in this browser, or a domain pointed at this computer.
+    if not may_use_dashboard(request.headers.get("host"), request.headers.get("origin"), request.url.path):
+        # Another website open in this browser, a domain pointed at this computer,
+        # or the Job Scout extension asking for more than sending a job.
         return JSONResponse(
             status_code=403,
             content={"detail": "This request didn't come from the Job Scout page on this computer."},
@@ -200,6 +201,21 @@ class ImportJobPasteRequest(BaseModel):
     use_ai_extract: bool = True
     auto_tailor: bool = False
     extra_angle: str = ""
+
+
+class BrowserJobRequest(BaseModel):
+    """A SEEK job ad as the Chrome extension read it from the page open in Chrome."""
+
+    url: str = Field(max_length=2000)
+    title: str = Field("", max_length=500)
+    company: str = Field("", max_length=500)
+    location: str = Field("", max_length=500)
+    work_type: str = Field("", max_length=200)
+    salary_label: str = Field("", max_length=500)
+    classifications: list[str] = Field(default_factory=list, max_length=10)
+    description_html: str = Field("", max_length=500_000)
+    description_text: str = Field("", max_length=200_000)
+    tailor: bool = False  # also start tailoring the CV and cover letter
 
 
 @app.get("/", include_in_schema=False)
@@ -343,6 +359,52 @@ async def api_import_job_paste(req: ImportJobPasteRequest) -> dict[str, Any]:
             tailor_error = str(exc)
 
     return {"job": job, "tailor_error": tailor_error}
+
+
+@app.post("/api/jobs/from-browser")
+async def api_job_from_browser(req: BrowserJobRequest) -> dict[str, Any]:
+    """The Chrome extension sends the SEEK ad open in Chrome. The only address the extension may call (security.py)."""
+    try:
+        job, is_new = orchestrator.import_job_from_page(
+            url=req.url,
+            title=req.title,
+            company=req.company,
+            location=req.location,
+            work_type=req.work_type,
+            salary_label=req.salary_label,
+            classifications=req.classifications,
+            description_html=req.description_html,
+            description_text=req.description_text,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    tailor_queued = False
+    tailor_error: str | None = None
+    if req.tailor:
+        if job.get("blocked_reason"):
+            tailor_error = "This job is blocked by your rules, so it wasn't tailored."
+        else:
+            try:
+                require_name(profile_mgr.load())
+                get_llm_provider(config_mgr.load().llm, secrets_mgr)
+            except ValueError as exc:
+                tailor_error = str(exc)
+            else:
+                snap = tailor_queue.enqueue([job["id"]])
+                tailor_queued = job["id"] in snap["active_ids"] or job["id"] in snap["queued_ids"]
+
+    view = "inbox" if job.get("status") in (JobStatus.DISCOVERED.value, JobStatus.BLOCKED.value) else "pipeline"
+    return {
+        "created": is_new,
+        "job": {
+            key: job.get(key)
+            for key in ("id", "title", "company", "location", "salary_label", "score", "status", "blocked_reason")
+        },
+        "open_path": f"/#{view}/job/{job['id']}",
+        "tailor_queued": tailor_queued,
+        "tailor_error": tailor_error,
+    }
 
 
 @app.patch("/api/jobs/{job_id}")
