@@ -158,13 +158,13 @@ class PhoneSyncAuth:
                 raise PairingError("Phone sync is turned off on Desktop.")
             active = self._active_code()
             if not active:
-                raise PairingError("No pairing code is active. Open Phone Sync on Desktop and choose Pair a phone.")
+                raise PairingError("No pairing code is active. On your PC open You > Phone sync and choose Show QR code.")
             cleaned = "".join(ch for ch in str(code or "") if ch.isdigit())
             if not hmac.compare_digest(cleaned.encode(), active.encode()):
                 self._attempts_left -= 1
                 if self._attempts_left <= 0:
                     self._clear_code()
-                    raise PairingError("Too many wrong codes. Start pairing again on Desktop.")
+                    raise PairingError("Too many wrong codes. On your PC choose Show QR code again.")
                 raise PairingError("Wrong pairing code.")
 
             self._clear_code()

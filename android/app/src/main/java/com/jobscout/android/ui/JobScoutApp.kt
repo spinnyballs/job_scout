@@ -324,6 +324,14 @@ fun JobScoutApp(vm: MainViewModel) {
                                 desktopPaired = desktopPaired,
                                 onSyncWithDesktop = { url, code -> vm.syncWithDesktop(url, code) },
                                 onPullProfileFromDesktop = { url, code -> vm.pullProfileFromDesktop(url, code) },
+                                onScanPairingQr = {
+                                    QrScanner.scanPairingQr(
+                                        context = context,
+                                        onNotice = vm::showSyncNotice,
+                                        onScanned = vm::pairWithDesktopFromQr,
+                                        onProblem = vm::showSyncNotice
+                                    )
+                                },
                                 onSaveLlmConfig = { vm.updateLlmConfig(it) },
                                 onSaveApiKey = { k, v -> vm.saveApiKey(k, v) },
                                 onAddCustomPreset = { l, u, m, kn, kv -> vm.addCustomProviderPreset(l, u, m, kn, kv) },

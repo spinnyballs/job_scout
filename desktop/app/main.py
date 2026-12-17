@@ -32,6 +32,7 @@ from .models import (
     ScannerConfig,
     TailoredApplicationPayload,
 )
+from .pairing_qr import QrUnavailable, pairing_qr_payload, pairing_qr_svg
 from .phone_sync import PairingError, PhoneSyncAuth, is_loopback_host
 from .profile import AboutMe, ProfileManager, SecretsManager, require_name, sample_leftovers, without_sample_details
 from .scanner import ScannerOrchestrator
@@ -1224,6 +1225,23 @@ async def api_sync_pairing_start() -> dict[str, Any]:
         raise HTTPException(status_code=409, detail=str(e))
 
 
+@app.get("/api/sync/pairing/qr")
+async def api_sync_pairing_qr(request: Request) -> dict[str, Any]:
+    """The QR code for the active pairing code, for the phone to scan instead of typing."""
+    pairing = phone_sync.pairing_status()
+    if not pairing.get("active"):
+        raise HTTPException(status_code=404, detail="No pairing code is active. Choose Show QR code first.")
+    ips = _detect_lan_ips()
+    if not ips:
+        raise HTTPException(status_code=409, detail="This computer doesn't seem to be on a network.")
+    payload = pairing_qr_payload(pairing["code"], ips, request.url.port or 8765)
+    try:
+        svg = pairing_qr_svg(payload)
+    except QrUnavailable as e:
+        raise HTTPException(status_code=503, detail=str(e))
+    return {"code": pairing["code"], "payload": payload, "svg": svg}
+
+
 @app.post("/api/sync/pairing/cancel")
 async def api_sync_pairing_cancel() -> dict[str, Any]:
     phone_sync.cancel_pairing()
@@ -1256,7 +1274,7 @@ def _require_phone_token(request: Request) -> dict[str, Any]:
     if device is None:
         raise HTTPException(
             status_code=401,
-            detail="This phone isn't paired. On Desktop open Phone Sync, choose Pair a phone, and enter the code.",
+            detail="This phone isn't paired. On your PC open You > Phone sync, choose Show QR code, and scan it with the phone.",
             headers={"WWW-Authenticate": "Bearer"},
         )
     return device

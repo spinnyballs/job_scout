@@ -10,6 +10,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -37,6 +38,8 @@ fun SettingsScreen(
     desktopPaired: Boolean,
     onSyncWithDesktop: (url: String, pairingCode: String) -> Unit,
     onPullProfileFromDesktop: (url: String, pairingCode: String) -> Unit,
+    /** Open the camera to scan the pairing QR code on the PC's Phone sync page. */
+    onScanPairingQr: () -> Unit,
     onSaveLlmConfig: (LLMProviderConfig) -> Unit,
     onSaveApiKey: (String, String) -> Unit,
     onAddCustomPreset: (String, String, String, String, String) -> Unit,
@@ -85,10 +88,27 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    // The main way to pair; once paired it steps back so Sync Now leads.
+                    val scanButtonContent: @Composable RowScope.() -> Unit = {
+                        Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (desktopPaired) "Scan QR code to re-pair" else "Scan QR code on PC")
+                    }
+                    if (desktopPaired) {
+                        OutlinedButton(onClick = onScanPairingQr, modifier = Modifier.fillMaxWidth(), content = scanButtonContent)
+                    } else {
+                        Button(onClick = onScanPairingQr, modifier = Modifier.fillMaxWidth(), content = scanButtonContent)
+                    }
+                    Text(
+                        "On your PC open You > Phone sync and choose Show QR code. Both need to be on the same Wi-Fi. " +
+                            "Can't scan? Type the address and code shown on the PC here instead.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     OutlinedTextField(
                         value = syncUrlInput,
                         onValueChange = { syncUrlInput = it },
-                        label = { Text("Desktop URL (from PC's Phone Sync button)") },
+                        label = { Text("Desktop URL (from PC's Phone sync page)") },
                         placeholder = { Text("http://192.168.1.50:8765") },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true
@@ -96,7 +116,7 @@ fun SettingsScreen(
                     OutlinedTextField(
                         value = pairingCodeInput,
                         onValueChange = { pairingCodeInput = it.filter(Char::isDigit).take(6) },
-                        label = { Text(if (desktopPaired) "Pairing code (only to re-pair)" else "Pairing code (from PC's Pair a phone)") },
+                        label = { Text(if (desktopPaired) "Pairing code (only to re-pair)" else "Pairing code (shown under the QR code)") },
                         supportingText = { Text(if (desktopPaired) "Paired with Desktop" else "Not paired yet") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                         modifier = Modifier.fillMaxWidth(),

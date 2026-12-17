@@ -67,8 +67,10 @@ The page follows the Android app: the same three tabs, colours and wording.
 Job Scout listens on `127.0.0.1` only, so nothing else on your network can reach it, until you turn on phone sync.
 
 1. In the dashboard, open **You → Phone sync**, tick **Let my phone sync with this computer**, then restart Job Scout. It now listens on your LAN.
-2. Click **Show a pairing code**. A 6-digit code appears. It lasts 5 minutes, works once, and is cancelled after 5 wrong tries.
-3. In the Android app (You → Desktop sync), enter one of the addresses shown and the code, then sync. The phone stores a device token and sends it on every sync after that.
+2. Click **Show QR code**. A QR code and a 6-digit code appear. The code lasts 5 minutes, works once, and is cancelled after 5 wrong tries.
+3. In the Android app (You → Desktop sync), tap **Scan QR code** and point the camera at the screen. The phone tries each address in the QR code and pairs with the first one that answers. Without a camera, type one of the addresses shown and the code instead, then sync. Either way the phone stores a device token and sends it on every sync after that.
+
+The QR code holds `jobscout://pair?v=1&code=<code>&port=<port>&hosts=<ip>,<ip>` and is drawn by the `segno` package (`app/pairing_qr.py`). The phone reads it in `network/PairingQr.kt`, and scans with Google Play services' code scanner, so the app needs no camera permission.
 
 Even with sync on, other devices can only call the two phone sync endpoints; the dashboard, profile, API keys and generated CVs stay reachable from this computer only. Remove a phone on the same page to revoke its token. `python cli.py serve --host <addr>` still overrides the bind address.
 
