@@ -44,7 +44,8 @@ def app_auth(tmp_path, monkeypatch):
 
 
 def client(addr):
-    return TestClient(main.app, client=addr)
+    # The dashboard only answers requests addressed to this computer, so say so like a browser would.
+    return TestClient(main.app, base_url="http://127.0.0.1:8765", client=addr)
 
 
 # --- PhoneSyncAuth ---------------------------------------------------------

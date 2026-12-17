@@ -1,0 +1,37 @@
+/* The CV page. Section names are navy tabs, each above its content. */
+
+@page { size: A4; margin: 10mm 13mm 10mm 13mm; }
+body { font-size: 8.9pt; line-height: 1.35; }
+
+.strip { background: #edf0f5; padding: 3.5pt 6pt; font-size: 8.4pt; }
+.strip b { font-weight: 600; color: #14284b; }
+.strip span + span::before { content: "  |  "; white-space: pre; color: #8b94a3; }
+
+/* Each heading is a navy tab hanging from a rule, on a line of its own, with the content
+   below it across the full width. Heading and content must not sit side by side: software
+   that reads the text from the layout (as applicant tracking systems do) then groups the
+   headings together and reads the page out of order. */
+section:first-of-type { margin-top: 8pt; }
+h2 { font-family: "IBM Plex Sans Condensed", "Roboto Condensed", sans-serif; font-size: 9.6pt; font-weight: 600; letter-spacing: 0.3pt; line-height: 1;
+     border-top: 1.2pt solid #14284b; break-after: avoid; }
+h2 span { display: inline-block; background: #14284b; color: #fff; padding: 3.5pt 7pt 3pt; }
+.body { padding: 3pt 0 7pt 0; }
+section:last-of-type .body { padding-bottom: 0; }
+
+.entry { margin-bottom: 5pt; break-inside: avoid; }
+.entry:last-child { margin-bottom: 0; }
+.head { display: flex; justify-content: space-between; align-items: baseline; gap: 10pt; }
+.role { font-weight: 700; }
+.org, .sub { color: #3a4350; }
+.dates { font-family: "IBM Plex Mono", "Roboto Mono", monospace; font-size: 7.9pt; white-space: nowrap; color: #3a4350; }
+.sub b { color: #14171c; font-weight: 600; }
+ul { padding-left: 11pt; margin-top: 1.5pt; list-style: square; }
+li { margin-bottom: 1pt; }
+li::marker { color: #14284b; font-size: 7pt; }
+
+/* Skills are plain rows of text, not a table: a table made text extractors read
+   the page out of order. */
+.skill { border-bottom: 0.5pt solid #b9c0cb; padding: 2.5pt 0; break-inside: avoid; }
+.skill:first-child { padding-top: 0; }
+.skill:last-child { border-bottom: 0; padding-bottom: 0; }
+.skill b { font-weight: 600; }

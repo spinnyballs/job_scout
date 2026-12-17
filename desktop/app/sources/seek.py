@@ -5,6 +5,7 @@ import asyncio
 import re
 import uuid
 from typing import Any, AsyncIterator
+from urllib.parse import urlencode
 
 import httpx
 
@@ -120,6 +121,30 @@ def parse_explicit_salary(label: str) -> tuple[int | None, int | None]:
     if len(values) == 1:
         return (values[0], values[0])
     return (min(values), max(values))
+
+
+_SEARCH_PAGE_URLS = {
+    "seek_nz": "https://nz.seek.com/jobs",
+    "seek_au": "https://www.seek.com.au/jobs",
+}
+
+
+def search_page_url(board_id: str, query: SearchQueryConfig) -> str:
+    """The normal SEEK results page for a saved search, for opening in a browser. Empty for other boards."""
+    base = _SEARCH_PAGE_URLS.get(board_id)
+    if not base:
+        return ""
+    params: dict[str, Any] = {"keywords": query.keywords}
+    if query.where.strip():
+        params["where"] = query.where
+    if query.date_range_days is not None:
+        params["daterange"] = query.date_range_days
+    if query.work_type:
+        params["worktype"] = query.work_type
+    if query.salary_min is not None or query.salary_max is not None:
+        params["salaryrange"] = f"{query.salary_min or 0}-{query.salary_max or 999999}"
+        params["salarytype"] = "annual"
+    return f"{base}?{urlencode(params)}"
 
 
 def _looks_like_agency(company: str) -> bool:

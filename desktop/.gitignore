@@ -5,6 +5,7 @@ data/
 config/secrets.json
 config/candidate_profile.json
 config/scanner_config.json
+config/about_me.txt
 *.pdf
 *.db
 *.log
