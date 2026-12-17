@@ -11,6 +11,7 @@ import androidx.work.WorkManager
 import com.jobscout.android.data.AboutMeStore
 import com.jobscout.android.data.ConfigRepository
 import com.jobscout.android.data.DraftChatStore
+import com.jobscout.android.domain.CvTemplate
 import com.jobscout.android.domain.CostEstimator
 import com.jobscout.android.domain.AboutMe
 import com.jobscout.android.domain.DraftChatMessage
@@ -21,6 +22,7 @@ import com.jobscout.android.data.JobDatabase
 import com.jobscout.android.data.JobStore
 import com.jobscout.android.domain.ManualJobParser
 import com.jobscout.android.domain.ScoringEngine
+import com.jobscout.android.domain.GeneralCv
 import com.jobscout.android.domain.TailorRunner
 import com.jobscout.android.domain.TailorService
 import com.jobscout.android.model.CandidateProfile
@@ -69,6 +71,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val configRepo = ConfigRepository(application)
     private val workManager = WorkManager.getInstance(application)
     private val tailorRunner = TailorRunner(application)
+    private val generalCv = GeneralCv(application)
 
     /**
      * All SQLite work runs on [JobStore]'s single background thread, never on the main
@@ -966,6 +969,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Saves the CV section order the person chose on the job page. The PDFs no longer match,
+     * so they are cleared and the page offers Build PDFs (no AI call).
+     */
+    fun setCvSectionOrder(jobId: Long, order: List<String>) {
+        viewModelScope.launch {
+            val rec = onDb { getJob(jobId) } ?: return@launch
+            val draft = rec.tailoredPackage ?: return@launch
+            val newOrder = CvTemplate.orderForPage(order)
+            if (newOrder == CvTemplate.orderForPage(draft.sectionOrder)) return@launch
+            onDb {
+                saveTailoredPackage(
+                    jobId = jobId,
+                    payload = draft.copy(sectionOrder = newOrder),
+                    modelUsed = rec.tailoredModelUsed ?: "saved",
+                    cvPdfPath = null,
+                    clPdfPath = null
+                )
+            }
+            refreshJobs()
+            _toastMessage.value = "CV sections saved. Build PDFs to update them."
+        }
+    }
+
     fun clearDraftChat(jobId: Long) {
         viewModelScope.launch {
             val before = _draftChats.value[jobId].orEmpty()
@@ -975,6 +1002,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 viewModelScope.launch { updateDraftChat(jobId) { before } }
             }
         }
+    }
+
+    private val _generalCvBuilding = MutableStateFlow(false)
+    val generalCvBuilding: StateFlow<Boolean> = _generalCvBuilding.asStateFlow()
+
+    /** Opens the general CV, or offers it to other apps when [share] is set, building it first if needed. */
+    fun openGeneralCv(share: Boolean) {
+        if (_generalCvBuilding.value) return
+        _generalCvBuilding.value = true
+        viewModelScope.launch {
+            try {
+                val pdf = generalCv.upToDatePdf(_profile.value)
+                if (share) sendPdf(pdf) else sharePdf(pdf.absolutePath)
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                _toastMessage.value = "General CV failed: ${e.message}"
+            } finally {
+                _generalCvBuilding.value = false
+            }
+        }
+    }
+
+    private fun sendPdf(file: File) {
+        val ctx = getApplication<Application>()
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "application/pdf"
+            putExtra(Intent.EXTRA_STREAM, FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file))
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        ctx.startActivity(Intent.createChooser(sendIntent, "Open or Save PDF").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
     fun sharePdf(path: String) {
@@ -989,14 +1046,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             setDataAndType(uri, "application/pdf")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        runCatching { ctx.startActivity(intent) }.onFailure {
-            val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                type = "application/pdf"
-                putExtra(Intent.EXTRA_STREAM, uri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            ctx.startActivity(Intent.createChooser(sendIntent, "Open or Save PDF").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        }
+        runCatching { ctx.startActivity(intent) }.onFailure { sendPdf(file) }
     }
 
     fun updateStatus(jobId: Long, status: JobStatus) {

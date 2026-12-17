@@ -222,6 +222,11 @@ data class TailoredApplicationPayload(
     @SerialName("selected_experiences") val selectedExperiences: List<TailoredExperienceBlock> = emptyList(),
     @SerialName("selected_projects") val selectedProjects: List<TailoredProjectBlock> = emptyList(),
     @SerialName("tailored_skills") val tailoredSkills: Map<String, String> = emptyMap(),
+    /**
+     * The sections on the CV, top to bottom, as ids from the shared section list
+     * (see [com.jobscout.android.domain.CvTemplate]). Empty means the standard order.
+     */
+    @SerialName("section_order") val sectionOrder: List<String> = emptyList(),
     @SerialName("cover_letter_subject") val coverLetterSubject: String = "",
     @SerialName("cover_letter_body") val coverLetterBody: String = "",
     @SerialName("suggested_screening_answers") val suggestedScreeningAnswers: Map<String, String> = emptyMap(),

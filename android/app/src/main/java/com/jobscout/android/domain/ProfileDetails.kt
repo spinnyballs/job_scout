@@ -15,6 +15,12 @@ fun CandidateProfile.withoutSampleDetails(): CandidateProfile = copy(
 
 private fun String.unlessSample(sample: String) = if (trim().equals(sample, ignoreCase = true)) "" else this
 
+/** Details still there from the starter sample, which would look real on a CV. */
+fun CandidateProfile.sampleEntries(): List<String> =
+    (experiences.map { it.company } + education.map { it["institution"].orEmpty() })
+        .filter { it.trim() in setOf("Example Engineering Ltd", "Example Service Workshop", "Your University") } +
+        listOf(workRights).filter { "(update as applicable)" in it }
+
 /** Stops before a CV or cover letter is made without a name on it. */
 fun CandidateProfile.requireName() {
     check(fullName.isNotBlank()) { "add your full name in You > CV profile first" }
