@@ -6,7 +6,7 @@ produce the same pages.
 | File | What it holds |
 | --- | --- |
 | `base.css` | Fonts, colours and the header (name, headline, contact details). Used by both documents. |
-| `cv.css` | The CV page: section tabs in a left column, entries, the skills table. |
+| `cv.css` | The CV page: section tabs in a left column, entries, the skills rows. |
 | `cover_letter.css` | The cover letter page. |
 | `sections.json` | The sections a CV can have, in the standard order, and the guidance the AI gets for ordering them. |
 | `fonts/` | IBM Plex Sans, Sans Condensed and Mono, unmodified, under the SIL Open Font License (`fonts/OFL.txt`). |

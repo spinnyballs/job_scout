@@ -273,7 +273,7 @@ def render_cv_html(
         )
 
     skill_rows = "\n".join(
-        f'  <tr><td class="k">{esc(cat.strip())}</td><td>{esc(val.strip())}</td></tr>'
+        f'<div class="skill"><b>{esc(cat.strip())}:</b> {esc(val.strip())}</div>'
         for cat, val in tailored.tailored_skills.items()
         if val.strip()
     )
@@ -289,7 +289,7 @@ def render_cv_html(
             education_entry(ed) for ed in profile.education if any((v or "").strip() for v in ed.values())
         ),
         "projects": "\n".join(project_entries),
-        "skills": f"<table>\n{skill_rows}\n</table>" if skill_rows else "",
+        "skills": skill_rows,
     }
     # A section with nothing in it is left out.
     sections = "\n\n".join(
