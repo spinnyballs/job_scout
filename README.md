@@ -17,7 +17,7 @@ Requires **Python 3.10+**. Everything else (`.venv`, Python packages, Playwright
 - **macOS**: Double-click [`start_job_scout.command`](start_job_scout.command) (or run `./desktop/start_dashboard.sh` in Terminal).
 - **Linux**: Run `./desktop/start_dashboard.sh` (or `python3 desktop/launch.py`).
 
-Subsequent launches skip setup automatically and open the dashboard at `http://127.0.0.1:8765` right away. Once open, configure your **Master Profile**, **Queries & Guardrails**, **Q&A Memory**, and **AI Providers** (Gemini / OpenAI-compatible / DeepSeek / Anthropic — API keys are stored locally in `desktop/config/secrets.json`).
+Subsequent launches skip setup automatically and open the dashboard at `http://127.0.0.1:8765` right away. Once open, go to the **You** tab to fill in your CV profile, job searches, Answer bank and AI provider (Gemini / OpenAI-compatible / DeepSeek / Anthropic). API keys stay on your computer in `desktop/config/secrets.json`, encrypted on Windows.
 
 <details>
 <summary>Manual CLI setup (optional)</summary>

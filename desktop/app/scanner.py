@@ -269,7 +269,7 @@ def scan_outcome(
     if blocked and summary.total_fetched == 0:
         return "error", (
             "SEEK is blocking this app's searches, so no jobs could be loaded. "
-            "You can still add jobs with a SEEK link."
+            "Open a search on SEEK instead, then add the jobs you like with their links."
         )
     if blocked:
         return "done", f"{done} SEEK then blocked the remaining searches."
@@ -430,10 +430,12 @@ class ScannerOrchestrator:
                             self.state.errors.append(err)
 
                 summary.finished_at = datetime.now(timezone.utc)
-                self.store.finish_scan_run(summary)
-                self.state.stage, self.state.message = scan_outcome(
+                stage, message = scan_outcome(
                     summary, len(enabled_queries), queries_failed, blocked, first_search_error
                 )
+                # Saved with the run so a failed scan still reads as failed after a restart.
+                self.store.finish_scan_run(summary, outcome_stage=stage, outcome_message=message)
+                self.state.stage, self.state.message = stage, message
                 self.state.last_summary = summary.model_dump(mode="json")
                 return summary
             finally:

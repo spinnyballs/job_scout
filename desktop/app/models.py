@@ -263,6 +263,10 @@ class TailoredApplicationPayload(BaseModel):
         default_factory=dict,
         description="Draft answers keyed by exact screening question text.",
     )
+    section_order: list[str] = Field(
+        default_factory=list,
+        description="Ids of the CV's sections from top to bottom. Empty means the standard order.",
+    )
     truth_audit_notes: list[str] = Field(
         default_factory=list,
         description="Self-check listing any job requirements the candidate does NOT have (so we never claim them).",
@@ -273,7 +277,7 @@ class TailoredApplicationPayload(BaseModel):
     def _coerce_str_fields(cls, v: Any) -> str:
         return "" if v is None else str(v)
 
-    @field_validator("selected_experiences", "selected_projects", "truth_audit_notes", mode="before")
+    @field_validator("selected_experiences", "selected_projects", "truth_audit_notes", "section_order", mode="before")
     @classmethod
     def _coerce_lists(cls, v: Any) -> list[Any]:
         return [] if v is None else v

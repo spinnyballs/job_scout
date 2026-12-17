@@ -5,12 +5,16 @@ import asyncio
 from datetime import datetime
 import html
 import json
+import os
 import re
+import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
+from . import cv_template
 from .llm.providers import LLMProvider
 from .models import (
     CandidateProfile,
@@ -18,10 +22,17 @@ from .models import (
     ProfileAuditSuggestions,
     QABankEntry,
     TailoredApplicationPayload,
+    TailoredExperienceBlock,
     TailoredProjectBlock,
 )
+from .profile import AboutMe, require_name, without_sample_details
 
 ARTIFACTS_DIR = Path(__file__).resolve().parent.parent / "data" / "artifacts"
+GENERAL_CV_DIRNAME = "general_cv"
+
+# The steps the dashboard shows while a CV and cover letter are being made.
+TAILOR_STEPS = ("Writing with AI", "Building the CV PDF", "Building the cover letter PDF")
+StepCallback = Callable[[int, str], None]
 
 
 def _slugify(text: str) -> str:
@@ -30,12 +41,36 @@ def _slugify(text: str) -> str:
 
 
 def _find_chromium_binary() -> str | None:
-    candidates = [
-        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-    ]
+    """An installed Edge, Chrome or Chromium that can print a page to PDF, on Windows, macOS or Linux."""
+    override = os.environ.get("JOB_SCOUT_BROWSER", "").strip()
+    if override and Path(override).exists():
+        return override
+
+    candidates: list[str] = []
+    if sys.platform == "win32":
+        roots = [
+            os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)"),
+            os.environ.get("PROGRAMFILES", r"C:\Program Files"),
+            os.environ.get("LOCALAPPDATA", ""),
+        ]
+        for root in roots:
+            if root:
+                candidates.append(str(Path(root) / "Microsoft" / "Edge" / "Application" / "msedge.exe"))
+        for root in roots:
+            if root:
+                candidates.append(str(Path(root) / "Google" / "Chrome" / "Application" / "chrome.exe"))
+    elif sys.platform == "darwin":
+        candidates += [
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        ]
+    else:
+        for name in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge"):
+            found = shutil.which(name)
+            if found:
+                candidates.append(found)
+
     for path in candidates:
         if Path(path).exists():
             return path
@@ -151,133 +186,128 @@ def with_all_projects(
     ]
 
 
-def contact_line(profile: CandidateProfile) -> str:
-    """Contact details for the document header, leaving out any that aren't filled in."""
-    parts = (profile.phone, profile.email, profile.location, profile.linkedin, profile.website)
-    return " · ".join(html.escape(p.strip()) for p in parts if p.strip())
+_LABELLED_CONTACTS = (
+    ("Phone", "phone"),
+    ("Email", "email"),
+    ("Location", "location"),
+    ("LinkedIn", "linkedin"),
+    ("Web", "website"),
+)
 
 
-def render_cv_html(profile: CandidateProfile, tailored: TailoredApplicationPayload) -> str:
-    """Render an ATS-clean, single/two-page engineering CV with crisp typography."""
-    exp_html = []
-    for exp in tailored.selected_experiences:
-        bullets = "\n".join(f"<li>{_bold_metrics(b)}</li>" for b in exp.bullets)
-        exp_html.append(
-            f"""
-            <div class="entry">
-              <div class="entry-head">
-                <div><strong>{html.escape(exp.role)}</strong> — {html.escape(exp.company)}, {html.escape(exp.location)}</div>
-                <div class="dates">{html.escape(exp.dates)}</div>
-              </div>
-              <ul>{bullets}</ul>
-            </div>
-            """
-        )
-
-    proj_html = []
-    for proj in tailored.selected_projects:
-        bullets = "\n".join(f"<li>{_bold_metrics(b)}</li>" for b in proj.bullets)
-        proj_html.append(
-            f"""
-            <div class="entry compact">
-              <div class="proj-title"><strong>{html.escape(proj.name)}</strong></div>
-              <ul>{bullets}</ul>
-            </div>
-            """
-        )
-
-    edu_html = []
-    for ed in profile.education:
-        edu_html.append(
-            f"""
-            <div class="entry-head">
-              <div><strong>{html.escape(ed.get('degree', ''))}</strong> — {html.escape(ed.get('institution', ''))}</div>
-              <div class="dates">{html.escape(ed.get('dates', ''))}</div>
-            </div>
-            <div class="subline">{html.escape(ed.get('details', ''))}</div>
-            """
-        )
-
-    skills_html = "\n".join(
-        f"<tr><td class='sk-cat'>{html.escape(cat)}:</td><td>{html.escape(val)}</td></tr>"
-        for cat, val in tailored.tailored_skills.items()
-        if val.strip()
-    )
-
-    extra_proj = ""
-    if profile.additional_projects:
-        extra_proj = (
-            f"<div class='subline'><strong>Additional Projects:</strong> "
-            f"{html.escape(' · '.join(profile.additional_projects))}</div>"
-        )
-
+def _page_start(profile: CandidateProfile, kind: str, css: str, headline: str) -> str:
+    """The document head and the name-and-contact header shared by the CV and the cover letter."""
+    esc = html.escape
+    rows = [(label, getattr(profile, field).strip()) for label, field in _LABELLED_CONTACTS]
+    contact = "\n".join(f"    <div><b>{label}:</b> {esc(value)}</div>" for label, value in rows if value)
+    headline_html = f'    <div class="headline">{esc(headline.strip())}</div>\n' if headline.strip() else ""
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
-<title>{html.escape(profile.full_name)} - CV</title>
+<title>{esc(profile.full_name)} - {kind}</title>
 <style>
-  @page {{ size: A4; margin: 10mm 13mm 10mm 13mm; }}
-  body {{
-    font-family: "Segoe UI", Calibri, Arial, sans-serif;
-    color: #1e2430;
-    font-size: 9pt;
-    line-height: 1.3;
-    margin: 0;
-  }}
-  .header {{ border-bottom: 1.5px solid #2563eb; padding-bottom: 5px; margin-bottom: 7px; }}
-  h1 {{ margin: 0; font-size: 16.5pt; letter-spacing: 0.4px; color: #0f172a; }}
-  .headline {{ font-size: 9.6pt; font-weight: 600; color: #1d4ed8; margin: 1px 0 3px; }}
-  .contact {{ font-size: 8.4pt; color: #334155; line-height: 1.35; }}
-  h2 {{
-    font-size: 9.4pt;
-    text-transform: uppercase;
-    letter-spacing: 0.7px;
-    color: #0f172a;
-    border-bottom: 1px solid #cbd5e1;
-    padding-bottom: 2px;
-    margin: 8px 0 4px;
-    break-after: avoid;
-  }}
-  p.summary {{ margin: 0 0 4px; }}
-  .entry {{ margin-bottom: 5px; break-inside: avoid; }}
-  .entry.compact {{ margin-bottom: 4px; break-inside: avoid; }}
-  .entry-head {{ display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }}
-  .dates {{ font-size: 8.4pt; color: #475569; white-space: nowrap; font-style: italic; }}
-  .proj-title {{ margin-bottom: 1px; }}
-  .subline {{ font-size: 8.6pt; color: #334155; margin-top: 2px; }}
-  ul {{ margin: 1.5px 0 0; padding-left: 15px; }}
-  li {{ margin-bottom: 1.5px; }}
-  table.skills {{ width: 100%; border-collapse: collapse; font-size: 8.8pt; break-inside: avoid; }}
-  table.skills td {{ padding: 1px 4px 1px 0; vertical-align: top; }}
-  td.sk-cat {{ width: 155px; font-weight: 600; color: #0f172a; white-space: nowrap; }}
+{css}
 </style>
 </head>
 <body>
-  <div class="header">
-    <h1>{html.escape(profile.full_name.upper())}</h1>
-    <div class="headline">{html.escape(tailored.tailored_headline)}</div>
-    <div class="contact">
-      {contact_line(profile)}<br/>
-      <strong>Work Rights:</strong> {html.escape(profile.work_rights)} | <strong>Languages:</strong> {html.escape(profile.languages)}
-    </div>
+<header>
+  <div>
+    <h1>{esc(profile.full_name)}</h1>
+{headline_html}  </div>
+  <div class="contact">
+{contact}
   </div>
+</header>"""
 
-  <h2>Profile</h2>
-  <p class="summary">{html.escape(tailored.tailored_summary)}</p>
 
-  <h2>Work Experience</h2>
-  {''.join(exp_html)}
+def _bullet_list(items: list[str]) -> str:
+    lis = "".join(f"<li>{_bold_metrics(b.strip())}</li>" for b in items if b.strip())
+    return f"<ul>{lis}</ul>" if lis else ""
 
-  <h2>Education</h2>
-  {''.join(edu_html)}
 
-  <h2>Key Engineering Projects</h2>
-  {''.join(proj_html)}
-  {extra_proj}
+def render_cv_html(
+    profile: CandidateProfile, tailored: TailoredApplicationPayload, *, inline_fonts: bool = True
+) -> str:
+    """Render the CV in the shared page design (shared/cv_template). It may run to two A4 pages.
 
-  <h2>Technical Skills</h2>
-  <table class="skills">{skills_html}</table>
+    The markup and the section rules are the ones in that folder's README, the same as
+    ``renderCvHtml`` on Android, so a draft looks the same from either app.
+    """
+    profile = without_sample_details(profile)
+    esc = html.escape
+
+    def experience_entry(exp: TailoredExperienceBlock) -> str:
+        org = ", ".join(esc(x.strip()) for x in (exp.company, exp.location) if x.strip())
+        org_html = f', <span class="org">{org}</span>' if org else ""
+        return (
+            '<div class="entry">\n'
+            f'  <div class="head"><div><span class="role">{esc(exp.role.strip())}</span>{org_html}</div>'
+            f'<div class="dates">{esc(exp.dates.strip())}</div></div>\n'
+            f"  {_bullet_list(exp.bullets)}\n"
+            "</div>"
+        )
+
+    def education_entry(ed: dict[str, str]) -> str:
+        def line(key: str, cls: str) -> str:
+            value = (ed.get(key) or "").strip()
+            return f'\n  <div class="{cls}">{esc(value)}</div>' if value else ""
+
+        return (
+            '<div class="entry">\n'
+            f'  <div class="head"><div class="role">{esc((ed.get("degree") or "").strip())}</div>'
+            f'<div class="dates">{esc((ed.get("dates") or "").strip())}</div></div>'
+            f'{line("institution", "org")}{line("details", "sub")}\n'
+            "</div>"
+        )
+
+    project_entries = [
+        f'<div class="entry">\n  <div class="role">{esc(proj.name.strip())}</div>\n  {_bullet_list(proj.bullets)}\n</div>'
+        for proj in tailored.selected_projects
+        if proj.name.strip() or proj.bullets
+    ]
+    other_projects = [p.strip() for p in profile.additional_projects if p.strip()]
+    if other_projects:
+        project_entries.append(
+            f'<div class="entry sub"><b>Other projects:</b> {esc(", ".join(other_projects))}</div>'
+        )
+
+    skill_rows = "\n".join(
+        f'  <tr><td class="k">{esc(cat.strip())}</td><td>{esc(val.strip())}</td></tr>'
+        for cat, val in tailored.tailored_skills.items()
+        if val.strip()
+    )
+
+    blocks = {
+        "profile": f"<p>{esc(tailored.tailored_summary.strip())}</p>" if tailored.tailored_summary.strip() else "",
+        "experience": "\n".join(
+            experience_entry(e)
+            for e in tailored.selected_experiences
+            if e.role.strip() or e.company.strip() or e.bullets
+        ),
+        "education": "\n".join(
+            education_entry(ed) for ed in profile.education if any((v or "").strip() for v in ed.values())
+        ),
+        "projects": "\n".join(project_entries),
+        "skills": f"<table>\n{skill_rows}\n</table>" if skill_rows else "",
+    }
+    # A section with nothing in it is left out.
+    sections = "\n\n".join(
+        f'<section>\n<h2><span>{esc(cv_template.title(sid))}</span></h2>\n<div class="body">\n{blocks[sid]}\n</div>\n</section>'
+        for sid in cv_template.order_for_page(tailored.section_order)
+        if blocks.get(sid, "").strip()
+    )
+
+    strip = "".join(
+        f"<span><b>{label}:</b> {esc(value.strip())}</span>"
+        for label, value in (("Work rights", profile.work_rights), ("Languages", profile.languages))
+        if value.strip()
+    )
+    headline = tailored.tailored_headline or profile.headline or ""
+    return f"""{_page_start(profile, "CV", cv_template.cv_css(inline_fonts=inline_fonts), headline)}
+{f'<div class="strip">{strip}</div>' if strip else ''}
+
+{sections}
 </body>
 </html>
 """
@@ -289,7 +319,9 @@ def render_cover_letter_html(
     *,
     job_title: str,
     company: str,
+    inline_fonts: bool = True,
 ) -> str:
+    profile = without_sample_details(profile)
     salutation, paragraphs, closing = _split_cover_letter_sections(
         tailored.cover_letter_body,
         profile.full_name,
@@ -306,80 +338,131 @@ def render_cover_letter_html(
     today = datetime.now()
     date_str = f"{today.day} {today.strftime('%B %Y')}"
 
-    return f"""<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8" />
-<title>{html.escape(profile.full_name)} - Cover Letter</title>
-<style>
-  @page {{ size: A4; margin: 18mm 20mm 18mm 20mm; }}
-  body {{
-    font-family: "Segoe UI", Calibri, Arial, sans-serif;
-    color: #1e2430;
-    font-size: 10pt;
-    line-height: 1.5;
-    margin: 0;
-  }}
-  .header {{ border-bottom: 1.5px solid #2563eb; padding-bottom: 6px; margin-bottom: 16px; }}
-  h1 {{ margin: 0; font-size: 16.5pt; letter-spacing: 0.4px; color: #0f172a; }}
-  .headline {{ font-size: 9.6pt; font-weight: 600; color: #1d4ed8; margin: 1px 0 3px; }}
-  .contact {{ font-size: 8.6pt; color: #334155; }}
-  .date {{ font-size: 9.4pt; color: #475569; margin-bottom: 10px; }}
-  .subject {{ font-weight: 700; color: #0f172a; margin-bottom: 14px; font-size: 10.4pt; }}
-  .salutation {{ margin-bottom: 11px; font-weight: 600; color: #0f172a; }}
-  p {{ margin: 0 0 11px; }}
-  .signoff {{ margin-top: 16px; }}
-  .sig-name {{ margin-top: 12px; font-weight: 700; color: #0f172a; }}
-</style>
-</head>
-<body>
-  <div class="header">
-    <h1>{html.escape(profile.full_name.upper())}</h1>
-    {f'<div class="headline">{html.escape(subtitle)}</div>' if subtitle else ''}
-    <div class="contact">
-      {contact_line(profile)}
-    </div>
-  </div>
-  <div class="date">{html.escape(date_str)}</div>
-  <div class="subject">{html.escape(subj)}</div>
-  <div class="salutation">{html.escape(salutation)}</div>
-  {body_html}
-  <div class="signoff">
-    <div>{html.escape(closing)}</div>
-    <div class="sig-name">{html.escape(profile.full_name)}</div>
-  </div>
+    return f"""{_page_start(profile, "Cover Letter", cv_template.cover_letter_css(inline_fonts=inline_fonts), subtitle)}
+<div class="date">{html.escape(date_str)}</div>
+<div class="subject">{html.escape(subj)}</div>
+<div class="salutation">{html.escape(salutation)}</div>
+{body_html}
+<div class="signoff">
+  <div>{html.escape(closing)}</div>
+  <div class="sig-name">{html.escape(profile.full_name)}</div>
+</div>
 </body>
 </html>
 """
 
 
-async def render_html_to_pdf(html_path: Path, pdf_path: Path) -> bool:
-    """Use installed Microsoft Edge or Google Chrome headless to print crisp A4 PDFs."""
+def general_cv_payload(profile: CandidateProfile) -> TailoredApplicationPayload:
+    """A CV that isn't aimed at one job: everything in the profile, in the person's own words. No AI call."""
+    return TailoredApplicationPayload(
+        tailored_headline=profile.headline,
+        tailored_summary=profile.base_summary,
+        selected_experiences=[
+            TailoredExperienceBlock(
+                experience_id=e.id, role=e.role, company=e.company, location=e.location, dates=e.dates, bullets=e.bullets
+            )
+            for e in profile.experiences
+        ],
+        selected_projects=[
+            TailoredProjectBlock(project_id=p.id, name=p.name, bullets=p.bullets) for p in profile.projects
+        ],
+        tailored_skills={cat: ", ".join(items) for cat, items in profile.skills.items() if items},
+    )
+
+
+NO_BROWSER_MESSAGE = (
+    "No PDF was made because Job Scout couldn't find Microsoft Edge, Google Chrome or Chromium on this computer. "
+    "Install one of them and make the documents again. The preview still works."
+)
+
+
+async def _print_with_playwright(html_path: Path, pdf_path: Path) -> str | None:
+    """Last resort: the Chromium that Playwright downloads on first launch."""
+    try:
+        from playwright.async_api import async_playwright
+
+        async with async_playwright() as pw:
+            browser = await pw.chromium.launch()
+            try:
+                page = await browser.new_page()
+                await page.goto(html_path.resolve().as_uri())
+                await page.pdf(path=str(pdf_path), prefer_css_page_size=True, print_background=True)
+            finally:
+                await browser.close()
+    except Exception as exc:
+        return str(exc).strip().splitlines()[0] if str(exc).strip() else type(exc).__name__
+    return None
+
+
+async def render_html_to_pdf(html_path: Path, pdf_path: Path) -> str | None:
+    """Print the page to an A4 PDF with an installed Edge, Chrome or Chromium.
+
+    Returns None when the PDF was made, otherwise a sentence saying why it wasn't.
+    """
+    try:
+        pdf_path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+    def _ok() -> bool:
+        return pdf_path.exists() and pdf_path.stat().st_size > 1000
+
     browser = _find_chromium_binary()
+    cli_error = ""
+    if browser:
+        uri = html_path.resolve().as_uri()
+
+        def _run() -> str:
+            with tempfile.TemporaryDirectory(prefix="js_pdf_") as tmp_profile:
+                cmd = [
+                    browser,
+                    "--headless",
+                    "--disable-gpu",
+                    "--no-sandbox",
+                    "--no-first-run",
+                    "--no-default-browser-check",
+                    f"--user-data-dir={tmp_profile}",
+                    "--no-pdf-header-footer",
+                    f"--print-to-pdf={pdf_path.resolve()}",
+                    uri,
+                ]
+                try:
+                    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+                except subprocess.TimeoutExpired:
+                    return "the browser took longer than a minute"
+                except OSError as exc:
+                    return str(exc)
+                return "" if proc.returncode == 0 else f"the browser exited with code {proc.returncode}"
+
+        cli_error = await asyncio.to_thread(_run)
+        if _ok():
+            return None
+
+    pw_error = await _print_with_playwright(html_path, pdf_path)
+    if _ok():
+        return None
     if not browser:
-        return False
+        return NO_BROWSER_MESSAGE
+    return f"No PDF was made: {cli_error or pw_error or 'the browser wrote an empty file'}. The preview still works."
 
-    uri = html_path.resolve().as_uri()
 
-    def _run() -> int:
-        with tempfile.TemporaryDirectory(prefix="js_pdf_") as tmp_profile:
-            cmd = [
-                browser,
-                "--headless",
-                "--disable-gpu",
-                "--no-sandbox",
-                "--no-first-run",
-                "--no-default-browser-check",
-                f"--user-data-dir={tmp_profile}",
-                "--no-pdf-header-footer",
-                f"--print-to-pdf={pdf_path.resolve()}",
-                uri,
-            ]
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=45)
-            return proc.returncode
+async def _write_page_and_pdf(html_path: Path, pdf_path: Path, render: Callable[[bool], str]) -> str | None:
+    """Save the page as a preview and print it to PDF. Returns why the PDF wasn't made, or None.
 
-    code = await asyncio.to_thread(_run)
-    return code == 0 and pdf_path.exists() and pdf_path.stat().st_size > 1000
+    The saved preview loads its fonts from the folder beside the job folders, which keeps it
+    small. The copy handed to the printer has the fonts inside it, because they must be
+    there the moment the PDF is made.
+    """
+    html_path.write_text(render(False), encoding="utf-8")
+    print_path = html_path.with_name(html_path.stem + ".print.html")
+    print_path.write_text(render(True), encoding="utf-8")
+    try:
+        return await render_html_to_pdf(print_path, pdf_path)
+    finally:
+        try:
+            print_path.unlink()
+        except OSError:
+            pass
 
 
 class ApplicationTailorService:
@@ -392,15 +475,23 @@ class ApplicationTailorService:
         provider: LLMProvider,
         profile: CandidateProfile,
         job: dict[str, Any],
+        about_me: str = "",
     ) -> LLMFitAnalysis:
+        profile = without_sample_details(profile)
         system_prompt = (
             "You are a candid, technically sharp Electrical & Electronics Engineering hiring advisor in New Zealand. "
             "Assess candidate fit strictly against the provided Verified Candidate Profile. "
             "Do NOT exaggerate or assume unstated experience. Note gaps honestly (e.g., if the job asks for 5+ yrs "
             "commercial experience, EWRB licence, or specialized tools not in the candidate's profile)."
         )
+        if about_me.strip():
+            system_prompt += (
+                " The candidate's own notes say what they want from a job. Weigh the role against them, "
+                "but they are not evidence of skills or experience."
+            )
         user_prompt = (
             f"### VERIFIED CANDIDATE PROFILE (JSON)\n{profile.model_dump_json(indent=2)}\n\n"
+            f"{AboutMe.prompt_section(about_me)}"
             f"### TARGET JOB\n"
             f"Title: {job.get('title')}\n"
             f"Company: {job.get('company')}\n"
@@ -424,7 +515,13 @@ class ApplicationTailorService:
         job: dict[str, Any],
         qa_entries: list[QABankEntry],
         extra_angle: str = "",
+        about_me: str = "",
+        on_step: StepCallback | None = None,
     ) -> dict[str, Any]:
+        require_name(profile)
+        profile = without_sample_details(profile)
+        if on_step:
+            on_step(1, TAILOR_STEPS[0])
         system_prompt = (
             "You are crafting a precision-tailored engineering CV, cover letter, and screening-question draft "
             "for a New Zealand engineering role.\n"
@@ -432,7 +529,9 @@ class ApplicationTailorService:
             + "\n".join(f"- {r}" for r in profile.strict_truth_rules)
             + "\n"
             + _CV_LENGTH_RULES
+            + f"- {cv_template.section_order_rule()}\n"
             + "- Cover letter must be crisp, human, specific to the employer's actual product/domain, and 220–320 words."
+            + (f"\n- {AboutMe.WRITING_RULE}" if about_me.strip() else "")
         )
 
         qa_summary = [
@@ -443,6 +542,7 @@ class ApplicationTailorService:
 
         user_prompt = (
             f"### VERIFIED CANDIDATE PROFILE\n{profile.model_dump_json(indent=2)}\n\n"
+            f"{AboutMe.prompt_section(about_me)}"
             f"### CANONICAL SCREENING Q&A MEMORY BANK\n{json.dumps(qa_summary, indent=2)}\n\n"
             f"### TARGET JOB\n"
             f"Title: {job.get('title')}\n"
@@ -460,6 +560,7 @@ class ApplicationTailorService:
             temperature=0.25,
         )
         payload.selected_projects = with_all_projects(payload.selected_projects, profile)
+        payload.section_order = cv_template.order_from_ai(payload.section_order)
 
         # Render HTML & PDF artifacts into data/artifacts/<job_id>_<company>_<title>/
         return await self.render_artifacts_from_payload(
@@ -467,6 +568,7 @@ class ApplicationTailorService:
             payload=payload,
             job=job,
             model_used=provider.current_model_name(),
+            on_step=on_step,
         )
 
     async def render_artifacts_from_payload(
@@ -476,19 +578,14 @@ class ApplicationTailorService:
         payload: TailoredApplicationPayload,
         job: dict[str, Any],
         model_used: str = "",
+        on_step: StepCallback | None = None,
     ) -> dict[str, Any]:
         """Render CV and Cover Letter HTML/PDF from an already-generated TailoredApplicationPayload."""
+        require_name(profile)
+        profile = without_sample_details(profile)
         folder_name = f"job_{job['id']}_{_slugify(job.get('company', ''))}_{_slugify(job.get('title', ''))}"
         out_dir = self.artifacts_root / folder_name
         out_dir.mkdir(parents=True, exist_ok=True)
-
-        cv_html = render_cv_html(profile, payload)
-        cl_html = render_cover_letter_html(
-            profile,
-            payload,
-            job_title=job.get("title", ""),
-            company=job.get("company", ""),
-        )
 
         base_name = f"{_slugify(profile.full_name)}_{_slugify(job.get('company', ''))}_{_slugify(job.get('title', ''))}"
         cv_html_path = out_dir / f"{base_name}_CV.html"
@@ -497,23 +594,78 @@ class ApplicationTailorService:
         cl_pdf_path = out_dir / f"{base_name}_Cover_Letter.pdf"
         meta_path = out_dir / "tailored_package.json"
 
-        cv_html_path.write_text(cv_html, encoding="utf-8")
-        cl_html_path.write_text(cl_html, encoding="utf-8")
-        meta_path.write_text(payload.model_dump_json(indent=2), encoding="utf-8")
+        # An earlier draft may have been saved under another name (e.g. before the name was filled in).
+        keep = {cv_html_path.name, cl_html_path.name, meta_path.name}
+        for old in out_dir.iterdir():
+            if old.is_file() and old.name not in keep and old.suffix in (".html", ".pdf"):
+                try:
+                    old.unlink()
+                except OSError:
+                    pass
 
-        cv_pdf_ok, cl_pdf_ok = await asyncio.gather(
-            render_html_to_pdf(cv_html_path, cv_pdf_path),
-            render_html_to_pdf(cl_html_path, cl_pdf_path),
+        meta_path.write_text(payload.model_dump_json(indent=2), encoding="utf-8")
+        cv_template.install_linked_fonts(self.artifacts_root)
+
+        def cover_letter(inline_fonts: bool) -> str:
+            return render_cover_letter_html(
+                profile,
+                payload,
+                job_title=job.get("title", ""),
+                company=job.get("company", ""),
+                inline_fonts=inline_fonts,
+            )
+
+        if on_step:
+            on_step(2, TAILOR_STEPS[1])
+        cv_pdf_error = await _write_page_and_pdf(
+            cv_html_path, cv_pdf_path, lambda inline_fonts: render_cv_html(profile, payload, inline_fonts=inline_fonts)
         )
+        if on_step:
+            on_step(3, TAILOR_STEPS[2])
+        cl_pdf_error = await _write_page_and_pdf(cl_html_path, cl_pdf_path, cover_letter)
 
         return {
             "payload": payload.model_dump(),
             "artifact_dir": str(out_dir),
             "cv_html_path": str(cv_html_path),
-            "cv_pdf_path": str(cv_pdf_path) if cv_pdf_ok else None,
+            "cv_pdf_path": None if cv_pdf_error else str(cv_pdf_path),
             "cover_letter_html_path": str(cl_html_path),
-            "cover_letter_pdf_path": str(cl_pdf_path) if cl_pdf_ok else None,
+            "cover_letter_pdf_path": None if cl_pdf_error else str(cl_pdf_path),
+            "pdf_error": cv_pdf_error or cl_pdf_error,
             "model_used": model_used,
+        }
+
+    def general_cv_paths(self, profile: CandidateProfile) -> tuple[Path, Path]:
+        out_dir = self.artifacts_root / GENERAL_CV_DIRNAME
+        base = _slugify(without_sample_details(profile).full_name or "General")
+        return out_dir / f"{base}_CV.html", out_dir / f"{base}_CV.pdf"
+
+    def find_general_cv_pdf(self) -> Path | None:
+        """The newest general CV PDF, whatever name was on the profile when it was made."""
+        out_dir = self.artifacts_root / GENERAL_CV_DIRNAME
+        pdfs = sorted(out_dir.glob("*_CV.pdf"), key=lambda f: f.stat().st_mtime) if out_dir.exists() else []
+        return pdfs[-1] if pdfs else None
+
+    async def render_general_cv(self, profile: CandidateProfile) -> dict[str, Any]:
+        """Build a CV that isn't aimed at one job, from the whole profile, on the same design as tailored CVs."""
+        require_name(profile)
+        html_path, pdf_path = self.general_cv_paths(profile)
+        html_path.parent.mkdir(parents=True, exist_ok=True)
+        for old in html_path.parent.iterdir():
+            if old.is_file():
+                try:
+                    old.unlink()
+                except OSError:
+                    pass
+        cv_template.install_linked_fonts(self.artifacts_root)
+        payload = general_cv_payload(profile)
+        pdf_error = await _write_page_and_pdf(
+            html_path, pdf_path, lambda inline_fonts: render_cv_html(profile, payload, inline_fonts=inline_fonts)
+        )
+        return {
+            "html_path": str(html_path),
+            "pdf_path": None if pdf_error else str(pdf_path),
+            "pdf_error": pdf_error,
         }
 
     async def audit_profile(
@@ -522,6 +674,7 @@ class ApplicationTailorService:
         profile: CandidateProfile,
         recent_jobs: list[dict[str, Any]],
     ) -> ProfileAuditSuggestions:
+        profile = without_sample_details(profile)
         system_prompt = (
             "You are a candid technical career coach reviewing an Electrical/Electronics & Embedded Engineer's "
             "master profile against recent target job postings in New Zealand. "
