@@ -5,6 +5,8 @@ import com.jobscout.android.model.JobRecord
 import com.jobscout.android.model.LLMFitAnalysis
 import com.jobscout.android.model.QABankEntry
 import com.jobscout.android.model.TailoredApplicationPayload
+import com.jobscout.android.model.TailoredExperienceBlock
+import com.jobscout.android.model.TailoredProjectBlock
 import com.jobscout.android.network.LlmProvider
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -15,6 +17,13 @@ import java.util.Locale
 object TailorService {
 
     private val json = Json { prettyPrint = true; encodeDefaults = true }
+
+    /** Shared with the job chat, so a chat edit doesn't shrink the CV again. */
+    val CV_LENGTH_RULES = listOf(
+        "The CV may run to TWO A4 pages. Use the space for real detail from the profile, and never pad, repeat or invent to fill it: a shorter CV is right when the profile is short.",
+        "List EVERY project in the profile, most relevant to this job first. Give the relevant ones 3-5 full bullets and the others 1-2.",
+        "Include every role in the profile that helps, with 3-6 full bullets each. A full bullet says what the candidate did, how and with which tools, and the result if the profile gives one."
+    )
 
     private val FIT_SCHEMA_HINT = """
         {
@@ -49,17 +58,20 @@ object TailorService {
     suspend fun analyzeFit(
         provider: LlmProvider,
         profile: CandidateProfile,
-        job: JobRecord
+        job: JobRecord,
+        aboutMe: String
     ): LLMFitAnalysis {
         val systemPrompt = "You are a candid, technically sharp Electrical & Electronics Engineering hiring advisor in New Zealand. " +
             "Assess candidate fit strictly against the provided Verified Candidate Profile. " +
             "Do NOT exaggerate or assume unstated experience. Note gaps honestly (e.g., if the job asks for 5+ yrs " +
-            "commercial experience, EWRB licence, or specialized tools not in the candidate's profile)."
+            "commercial experience, EWRB licence, or specialized tools not in the candidate's profile). " +
+            "If the candidate's own notes rule something out (such as hours, pay or type of work), say clearly where this job conflicts with them."
 
         val userPrompt = buildString {
             appendLine("### VERIFIED CANDIDATE PROFILE (JSON)")
             appendLine(json.encodeToString(profile))
             appendLine()
+            append(AboutMe.promptSection(aboutMe))
             appendLine("### TARGET JOB")
             appendLine("Title: ${job.title}")
             appendLine("Company: ${job.company}")
@@ -86,6 +98,7 @@ object TailorService {
         profile: CandidateProfile,
         job: JobRecord,
         qaEntries: List<QABankEntry>,
+        aboutMe: String,
         extraAngle: String = ""
     ): TailoredApplicationPayload {
         val rulesBlock = profile.strictTruthRules.joinToString("\n") { "- $it" }
@@ -93,7 +106,8 @@ object TailorService {
             appendLine("You are crafting a precision-tailored engineering CV, cover letter, and screening-question draft for a New Zealand engineering role.")
             appendLine("STRICT ANTI-HALLUCINATION RULES:")
             appendLine(rulesBlock)
-            appendLine("- Keep the CV crisp and tightly formatted so it fits cleanly onto ONE A4 page (select top 3 most relevant projects, keep bullets punchy).")
+            CV_LENGTH_RULES.forEach { appendLine("- $it") }
+            if (aboutMe.isNotBlank()) appendLine("- ${AboutMe.WRITING_RULE}")
             append("- Cover letter must be crisp, human, specific to the employer's actual product/domain, and 220–320 words.")
         }
 
@@ -105,6 +119,7 @@ object TailorService {
             appendLine("### VERIFIED CANDIDATE PROFILE")
             appendLine(json.encodeToString(profile))
             appendLine()
+            append(AboutMe.promptSection(aboutMe))
             appendLine("### CANONICAL SCREENING Q&A MEMORY BANK")
             appendLine(json.encodeToString(qaSummary))
             appendLine()
@@ -125,8 +140,32 @@ object TailorService {
             schemaHintJson = TAILOR_SCHEMA_HINT,
             serializer = TailoredApplicationPayload.serializer(),
             temperature = 0.25
-        )
+        ).let { it.copy(selectedProjects = withAllProjects(it.selectedProjects, profile)) }
     }
+
+    /**
+     * The AI's chosen projects, then any from the profile it left out with their own bullets,
+     * so every project is always on the CV.
+     */
+    fun withAllProjects(picked: List<TailoredProjectBlock>, profile: CandidateProfile): List<TailoredProjectBlock> {
+        fun key(name: String) = name.lowercase().replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
+        val ids = picked.map { it.projectId }.toSet()
+        val names = picked.map { key(it.name) }.toSet()
+        return picked + profile.projects
+            .filter { it.id !in ids && key(it.name) !in names }
+            .map { TailoredProjectBlock(projectId = it.id, name = it.name, bullets = it.bullets) }
+    }
+
+    /** The whole profile as it is written, for a CV that isn't aimed at one job. */
+    fun generalPackage(profile: CandidateProfile) = TailoredApplicationPayload(
+        tailoredHeadline = profile.headline,
+        tailoredSummary = profile.baseSummary,
+        selectedExperiences = profile.experiences.map {
+            TailoredExperienceBlock(it.id, it.role, it.company, it.location, it.dates, it.bullets)
+        },
+        selectedProjects = withAllProjects(emptyList(), profile),
+        tailoredSkills = profile.skills.mapValues { (_, items) -> items.joinToString(", ") }
+    )
 
     private val AUDIT_SCHEMA_HINT = """
         {
@@ -220,6 +259,12 @@ object TailorService {
         }
     }
 
+    /** Contact details for the document header, leaving out any that aren't filled in. */
+    private fun contactLine(profile: CandidateProfile): String =
+        listOf(profile.phone, profile.email, profile.location, profile.linkedin, profile.website)
+            .filter { it.isNotBlank() }
+            .joinToString(" · ") { esc(it.trim()) }
+
     fun renderCvHtml(profile: CandidateProfile, tailored: TailoredApplicationPayload): String {
         val expHtml = tailored.selectedExperiences.joinToString("") { exp ->
             val bullets = exp.bullets.joinToString("\n") { "<li>${esc(it)}</li>" }
@@ -311,7 +356,7 @@ object TailorService {
     <h1>${esc(profile.fullName.uppercase())}</h1>
     <div class="headline">${esc(tailored.tailoredHeadline)}</div>
     <div class="contact">
-      ${esc(profile.phone)} · ${esc(profile.email)} · ${esc(profile.location)} · ${esc(profile.linkedin)}<br/>
+      ${contactLine(profile)}<br/>
       <strong>Work Rights:</strong> ${esc(profile.workRights)} | <strong>Languages:</strong> ${esc(profile.languages)}
     </div>
   </div>
@@ -361,6 +406,8 @@ object TailorService {
         }
 
         val nameNorm = fullName.trim().replace(Regex("\\s+"), " ").lowercase()
+        // Letters written before the name was filled in are signed with a placeholder.
+        val signedNames = setOf(nameNorm, "your name", "name")
         while (paragraphs.isNotEmpty()) {
             val tailLines = paragraphs.last().split("\n").map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
             if (tailLines.isEmpty()) {
@@ -371,7 +418,7 @@ object TailorService {
             while (tailLines.isNotEmpty()) {
                 val last = tailLines.last()
                 val lastNorm = last.lowercase().replace(Regex("[^a-z0-9 ]+"), "").trim()
-                if (lastNorm == nameNorm || last.lowercase() in listOf("[your name]", "[name]") ||
+                if (lastNorm in signedNames ||
                     Regex("^\\+?\\d[\\d\\s\\-()]{6,}$").matches(last) || ("@" in last && last.length < 60 && " " !in last)
                 ) {
                     tailLines.removeAt(tailLines.lastIndex)
@@ -382,7 +429,7 @@ object TailorService {
                 if (mClose != null && mClose.range.first == 0) {
                     val after = last.substring(mClose.range.last + 1).trim(' ', ',', '.', '!', '-', '\t')
                     val afterNorm = after.lowercase().replace(Regex("[^a-z0-9 ]+"), "").trim()
-                    if (after.isEmpty() || afterNorm == nameNorm) {
+                    if (after.isEmpty() || afterNorm in signedNames) {
                         closing = mClose.value.trim(' ', ',', '.', '!').replaceFirstChar { it.uppercaseChar() } + ","
                         tailLines.removeAt(tailLines.lastIndex)
                         changed = true
@@ -457,7 +504,7 @@ object TailorService {
     <h1>${esc(profile.fullName.uppercase())}</h1>
     ${if (subtitle.isNotBlank()) "<div class=\"headline\">${esc(subtitle)}</div>" else ""}
     <div class="contact">
-      ${esc(profile.phone)} · ${esc(profile.email)} · ${esc(profile.location)} · ${esc(profile.linkedin)}
+      ${contactLine(profile)}
     </div>
   </div>
   <div class="date">${esc(dateStr)}</div>

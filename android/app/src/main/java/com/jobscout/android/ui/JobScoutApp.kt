@@ -103,6 +103,7 @@ fun JobScoutApp(vm: MainViewModel) {
     val config by vm.config.collectAsState()
     val profile by vm.profile.collectAsState()
     val profileAudit by vm.profileAudit.collectAsState()
+    val generalCvBuilding by vm.generalCvBuilding.collectAsState()
     val qaEntries by vm.qaEntries.collectAsState()
     val searchText by vm.searchText.collectAsState()
     val busyMessage by vm.busyMessage.collectAsState()
@@ -112,6 +113,7 @@ fun JobScoutApp(vm: MainViewModel) {
     val undoOffer by vm.undoOffer.collectAsState()
     val tailorProgress by vm.tailorProgress.collectAsState()
     val draftChats by vm.draftChats.collectAsState()
+    val aboutMe by vm.aboutMe.collectAsState()
     val draftChatSending by vm.draftChatSending.collectAsState()
     val desktopSyncUrl by vm.desktopSyncUrl.collectAsState()
     val lastSyncSummary by vm.lastSyncSummary.collectAsState()
@@ -279,6 +281,7 @@ fun JobScoutApp(vm: MainViewModel) {
                             profile = profile,
                             config = config,
                             answerCount = qaEntries.size,
+                            aboutMe = aboutMe,
                             desktopPaired = desktopPaired,
                             lastSyncSummary = lastSyncSummary,
                             onOpen = { navController.navigate(Routes.you(it)) }
@@ -303,8 +306,11 @@ fun JobScoutApp(vm: MainViewModel) {
                                 auditSuggestions = profileAudit,
                                 onSaveProfile = { vm.saveProfile(it) },
                                 onDeleteFromProfile = { updated, label -> vm.deleteFromProfile(updated, label) },
-                                onRunAiAudit = { vm.auditProfileWithAi() }
+                                onRunAiAudit = { vm.auditProfileWithAi() },
+                                generalCvBuilding = generalCvBuilding,
+                                onOpenGeneralCv = { share -> vm.openGeneralCv(share) }
                             )
+                            YouPage.ABOUT_ME -> AboutMeScreen(saved = aboutMe, onSave = { vm.saveAboutMe(it) })
                             YouPage.ANSWERS -> AnswerBankScreen(
                                 entries = qaEntries,
                                 onSave = { vm.saveQaEntry(it) },
@@ -361,7 +367,7 @@ fun JobScoutApp(vm: MainViewModel) {
                     val waiting = tailorQueue.filter { it != activeTailorId }
                     LaunchedEffect(job.id) { vm.loadDraftChat(job.id) }
                     val chatMessages = draftChats[job.id].orEmpty()
-                    val chatCostHint = remember(job.id, job.tailoredPackage, chatMessages.size, config.llm) {
+                    val chatCostHint = remember(job.id, job.tailoredPackage, chatMessages.size, config.llm, aboutMe) {
                         vm.draftChatCostHint(job)
                     }
                     JobDetailScreen(
@@ -385,7 +391,8 @@ fun JobScoutApp(vm: MainViewModel) {
                             costHint = chatCostHint,
                             onSend = { vm.sendDraftChat(job.id, it) },
                             onUndo = { vm.undoDraftChatChange(job.id, it) },
-                            onClear = { vm.clearDraftChat(job.id) }
+                            onClear = { vm.clearDraftChat(job.id) },
+                            onAnswerNote = { messageId, save -> vm.answerNoteSuggestion(job.id, messageId, save) }
                         ),
                         initialTabIndex = tab
                     )
@@ -397,6 +404,7 @@ fun JobScoutApp(vm: MainViewModel) {
 
 private fun youPageTitle(page: YouPage) = when (page) {
     YouPage.PROFILE -> "CV profile"
+    YouPage.ABOUT_ME -> "About me"
     YouPage.ANSWERS -> "Answer bank"
     YouPage.AI -> "AI provider"
     YouPage.SEARCHES -> "Job searches"

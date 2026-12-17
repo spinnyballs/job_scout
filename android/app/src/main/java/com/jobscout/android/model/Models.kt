@@ -174,6 +174,8 @@ data class CandidateProfile(
     val email: String,
     val location: String,
     val linkedin: String,
+    /** Optional personal site, shown with the contact details when set. */
+    val website: String = "",
     @SerialName("work_rights") val workRights: String,
     val languages: String,
     @SerialName("base_summary") val baseSummary: String,

@@ -8,16 +8,20 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
+import com.jobscout.android.data.AboutMeStore
 import com.jobscout.android.data.ConfigRepository
 import com.jobscout.android.data.DraftChatStore
 import com.jobscout.android.domain.CostEstimator
+import com.jobscout.android.domain.AboutMe
 import com.jobscout.android.domain.DraftChatMessage
 import com.jobscout.android.domain.DraftChatService
+import com.jobscout.android.domain.NoteChoice
 import com.jobscout.android.data.SecretStoreException
 import com.jobscout.android.data.JobDatabase
 import com.jobscout.android.data.JobStore
 import com.jobscout.android.domain.ManualJobParser
 import com.jobscout.android.domain.ScoringEngine
+import com.jobscout.android.domain.GeneralCv
 import com.jobscout.android.domain.TailorRunner
 import com.jobscout.android.domain.TailorService
 import com.jobscout.android.model.CandidateProfile
@@ -66,6 +70,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val configRepo = ConfigRepository(application)
     private val workManager = WorkManager.getInstance(application)
     private val tailorRunner = TailorRunner(application)
+    private val generalCv = GeneralCv(application)
 
     /**
      * All SQLite work runs on [JobStore]'s single background thread, never on the main
@@ -638,7 +643,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _busyMessage.value = "Running AI Fit Analysis…"
             try {
                 val provider = LlmProviderRegistry.create(_config.value.llm, configRepo)
-                val fit = TailorService.analyzeFit(provider, _profile.value, rec)
+                val fit = TailorService.analyzeFit(provider, _profile.value, rec, _aboutMe.value)
                 onDb { saveLlmFit(jobId, fit) }
                 refreshJobs()
                 _toastMessage.value = "Fit: ${fit.fitScore}/100 (${fit.verdict})"
@@ -798,6 +803,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // ---- CV / cover letter chat --------------------------------------------------------
 
     private val draftChatStore = DraftChatStore(application)
+    private val aboutMeStore = AboutMeStore(application)
+
+    /** Notes about the person that every chat and AI draft reads. Only they can change them. */
+    private val _aboutMe = MutableStateFlow(aboutMeStore.load())
+    val aboutMe: StateFlow<String> = _aboutMe.asStateFlow()
 
     /** Chat history per job, loaded when the job's page opens. */
     private val _draftChats = MutableStateFlow<Map<Long, List<DraftChatMessage>>>(emptyMap())
@@ -806,6 +816,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** Jobs waiting on an AI chat reply. */
     private val _draftChatSending = MutableStateFlow<Set<Long>>(emptySet())
     val draftChatSending: StateFlow<Set<Long>> = _draftChatSending.asStateFlow()
+
+    fun saveAboutMe(text: String) {
+        if (storeAboutMe(text)) _toastMessage.value = "About me saved"
+    }
+
+    private fun storeAboutMe(text: String): Boolean =
+        runCatching { _aboutMe.value = aboutMeStore.save(text) }
+            .onFailure { _toastMessage.value = "Couldn't save About me. Please try again." }
+            .isSuccess
+
+    /** Saves or turns down the note a chat reply offered for About me. */
+    fun answerNoteSuggestion(jobId: Long, messageId: Long, save: Boolean) {
+        val note = _draftChats.value[jobId]?.firstOrNull { it.id == messageId }
+            ?.takeIf { it.noteChoice == NoteChoice.PENDING }?.noteSuggestion ?: return
+        if (save && AboutMe.suggestionToShow(note, _aboutMe.value, emptyList()) != null) {
+            val updated = AboutMe.add(_aboutMe.value, note)
+            if (updated == _aboutMe.value) {
+                _toastMessage.value = "About me is full. Shorten it in You > About me, then try again."
+                return
+            }
+            if (!storeAboutMe(updated)) return
+        }
+        viewModelScope.launch {
+            updateDraftChat(jobId) { list ->
+                list.map {
+                    if (it.id == messageId) it.copy(noteChoice = if (save) NoteChoice.SAVED else NoteChoice.DECLINED) else it
+                }
+            }
+        }
+    }
 
     fun loadDraftChat(jobId: Long) {
         if (jobId in _draftChats.value) return
@@ -826,7 +866,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val model = runCatching { LlmProviderRegistry.create(_config.value.llm, configRepo).currentModelName() }
             .getOrDefault("")
         val prompt = DraftChatService.buildPrompt(
-            _profile.value, job, job.tailoredPackage, _draftChats.value[job.id].orEmpty(), ""
+            _profile.value, job, job.tailoredPackage, _draftChats.value[job.id].orEmpty(), "", _aboutMe.value
         )
         val inTokens = CostEstimator.tokens(prompt.system.length + prompt.user.length + DraftChatService.schemaChars)
         // A reply that rewrites the cover letter is about 600 tokens; a plain answer far less.
@@ -845,7 +885,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val rec = onDb { getJob(jobId) } ?: return@launch
                 val provider = LlmProviderRegistry.create(_config.value.llm, configRepo)
                 val model = provider.currentModelName()
-                val prompt = DraftChatService.buildPrompt(_profile.value, rec, rec.tailoredPackage, history, message)
+                val prompt = DraftChatService.buildPrompt(_profile.value, rec, rec.tailoredPackage, history, message, _aboutMe.value)
                 val reply = try {
                     DraftChatService.send(provider, prompt)
                 } catch (e: Exception) {
@@ -885,10 +925,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         refreshJobs()
                     }
                 }
+                val declined = history.filter { it.noteChoice == NoteChoice.DECLINED }.mapNotNull { it.noteSuggestion }
                 updateDraftChat(jobId) {
                     it + DraftChatMessage(
                         id = System.currentTimeMillis(),
                         fromUser = false,
+                        noteSuggestion = AboutMe.suggestionToShow(reply.rememberNote, _aboutMe.value, declined),
                         text = reply.reply.ifBlank { if (changed.isEmpty()) "(no reply)" else "Done." },
                         changed = changed,
                         previousDraft = if (changed.isNotEmpty()) draft else null,
@@ -937,6 +979,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private val _generalCvBuilding = MutableStateFlow(false)
+    val generalCvBuilding: StateFlow<Boolean> = _generalCvBuilding.asStateFlow()
+
+    /** Opens the general CV, or offers it to other apps when [share] is set, building it first if needed. */
+    fun openGeneralCv(share: Boolean) {
+        if (_generalCvBuilding.value) return
+        _generalCvBuilding.value = true
+        viewModelScope.launch {
+            try {
+                val pdf = generalCv.upToDatePdf(_profile.value)
+                if (share) sendPdf(pdf) else sharePdf(pdf.absolutePath)
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                _toastMessage.value = "General CV failed: ${e.message}"
+            } finally {
+                _generalCvBuilding.value = false
+            }
+        }
+    }
+
+    private fun sendPdf(file: File) {
+        val ctx = getApplication<Application>()
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "application/pdf"
+            putExtra(Intent.EXTRA_STREAM, FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file))
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        ctx.startActivity(Intent.createChooser(sendIntent, "Open or Save PDF").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
     fun sharePdf(path: String) {
         val ctx = getApplication<Application>()
         val file = File(path)
@@ -949,14 +1021,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             setDataAndType(uri, "application/pdf")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        runCatching { ctx.startActivity(intent) }.onFailure {
-            val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                type = "application/pdf"
-                putExtra(Intent.EXTRA_STREAM, uri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            ctx.startActivity(Intent.createChooser(sendIntent, "Open or Save PDF").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        }
+        runCatching { ctx.startActivity(intent) }.onFailure { sendPdf(file) }
     }
 
     fun updateStatus(jobId: Long, status: JobStatus) {

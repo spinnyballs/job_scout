@@ -2,19 +2,24 @@ package com.jobscout.android.ui
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.jobscout.android.domain.sampleEntries
 import com.jobscout.android.model.CandidateProfile
 import com.jobscout.android.model.ExperienceItem
 import com.jobscout.android.model.ProfileAuditSuggestions
@@ -27,8 +32,15 @@ fun ProfileScreen(
     auditSuggestions: ProfileAuditSuggestions?,
     onSaveProfile: (CandidateProfile) -> Unit,
     onDeleteFromProfile: (CandidateProfile, String) -> Unit,
-    onRunAiAudit: () -> Unit
+    onRunAiAudit: () -> Unit,
+    generalCvBuilding: Boolean,
+    onOpenGeneralCv: (share: Boolean) -> Unit
 ) {
+    var fullName by rememberSaveable(profile) { mutableStateOf(profile.fullName) }
+    var phone by rememberSaveable(profile) { mutableStateOf(profile.phone) }
+    var email by rememberSaveable(profile) { mutableStateOf(profile.email) }
+    var linkedin by rememberSaveable(profile) { mutableStateOf(profile.linkedin) }
+    var website by rememberSaveable(profile) { mutableStateOf(profile.website) }
     var headline by rememberSaveable(profile) { mutableStateOf(profile.headline) }
     var baseSummary by rememberSaveable(profile) { mutableStateOf(profile.baseSummary) }
     var location by rememberSaveable(profile) { mutableStateOf(profile.location) }
@@ -37,7 +49,20 @@ fun ProfileScreen(
 
     var editingProject by remember { mutableStateOf<Pair<Int?, ProjectItem>?>(null) }
     var editingSkillCat by remember { mutableStateOf<Pair<String?, String>?>(null) }
+    var editingEdu by remember { mutableStateOf<Pair<Int?, Map<String, String>>?>(null) }
+    var editingOtherProjects by remember { mutableStateOf(false) }
     var editingExp by remember { mutableStateOf<Pair<Int?, ExperienceItem>?>(null) }
+
+    val bioDirty = fullName.trim() != profile.fullName.trim() ||
+        phone.trim() != profile.phone.trim() ||
+        email.trim() != profile.email.trim() ||
+        linkedin.trim() != profile.linkedin.trim() ||
+        website.trim() != profile.website.trim() ||
+        headline.trim() != profile.headline.trim() ||
+        baseSummary.trim() != profile.baseSummary.trim() ||
+        location.trim() != profile.location.trim() ||
+        workRights.trim() != profile.workRights.trim() ||
+        languages.trim() != profile.languages.trim()
 
     Column(
         modifier = Modifier
@@ -46,6 +71,8 @@ fun ProfileScreen(
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        GeneralCvCard(profile, unsavedEdits = bioDirty, building = generalCvBuilding, onOpen = onOpenGeneralCv)
+
         // 1. AI Profile Suggestions ("What did I miss?")
         Card(
             modifier = Modifier.fillMaxWidth(),
@@ -154,15 +181,53 @@ fun ProfileScreen(
         }
 
         // 2. Bio & Header
-        val bioDirty = headline.trim() != profile.headline.trim() ||
-            baseSummary.trim() != profile.baseSummary.trim() ||
-            location.trim() != profile.location.trim() ||
-            workRights.trim() != profile.workRights.trim() ||
-            languages.trim() != profile.languages.trim()
-
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Bio & Header (${profile.fullName})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text("Name, contact & bio", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                OutlinedTextField(
+                    value = fullName,
+                    onValueChange = { fullName = it },
+                    label = { Text("Full name") },
+                    supportingText = if (fullName.isBlank()) {
+                        { Text("Needed before a CV or cover letter can be made") }
+                    } else null,
+                    isError = fullName.isBlank(),
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true
+                )
+                OutlinedTextField(
+                    value = phone,
+                    onValueChange = { phone = it },
+                    label = { Text("Phone") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true
+                )
+                OutlinedTextField(
+                    value = email,
+                    onValueChange = { email = it },
+                    label = { Text("Email") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true
+                )
+                OutlinedTextField(
+                    value = linkedin,
+                    onValueChange = { linkedin = it },
+                    label = { Text("LinkedIn (optional)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true
+                )
+                OutlinedTextField(
+                    value = website,
+                    onValueChange = { website = it },
+                    label = { Text("Personal website (optional)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true
+                )
                 OutlinedTextField(
                     value = headline,
                     onValueChange = { headline = it },
@@ -200,6 +265,11 @@ fun ProfileScreen(
                     onClick = {
                         onSaveProfile(
                             profile.copy(
+                                fullName = fullName.trim(),
+                                phone = phone.trim(),
+                                email = email.trim(),
+                                linkedin = linkedin.trim(),
+                                website = website.trim(),
                                 headline = headline.trim(),
                                 baseSummary = baseSummary.trim(),
                                 location = location.trim(),
@@ -211,7 +281,7 @@ fun ProfileScreen(
                     enabled = bioDirty,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(if (bioDirty) "Save Bio & Header" else "Bio & Header Saved ✓")
+                    Text(if (bioDirty) "Save" else "Saved ✓")
                 }
             }
         }
@@ -268,6 +338,19 @@ fun ProfileScreen(
                         }) {
                             Icon(Icons.Default.Delete, contentDescription = "Delete Project")
                         }
+                    }
+                }
+                HorizontalDivider()
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Other projects", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            profile.additionalProjects.joinToString(" · ").ifBlank { "None. These are listed by name at the end of your CV's projects." },
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    IconButton(onClick = { editingOtherProjects = true }) {
+                        Icon(Icons.Default.Edit, contentDescription = "Edit other projects")
                     }
                 }
             }
@@ -365,6 +448,49 @@ fun ProfileScreen(
                 }
             }
         }
+
+        // 6. Education
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Education (${profile.education.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    FilledTonalButton(onClick = { editingEdu = null to emptyMap() }) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Add education")
+                    }
+                }
+                profile.education.forEachIndexed { idx, ed ->
+                    HorizontalDivider()
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "${ed["degree"].orEmpty()} — ${ed["institution"].orEmpty()}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(ed["dates"].orEmpty(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            ed["details"]?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                        }
+                        IconButton(onClick = { editingEdu = idx to ed }) {
+                            Icon(Icons.Default.Edit, contentDescription = "Edit education")
+                        }
+                        IconButton(onClick = {
+                            onDeleteFromProfile(
+                                profile.copy(education = profile.education.filterIndexed { i, _ -> i != idx }),
+                                "Deleted \"${ed["degree"].orEmpty()}\""
+                            )
+                        }) {
+                            Icon(Icons.Default.Delete, contentDescription = "Delete education")
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // Dialogs
@@ -451,6 +577,65 @@ fun ProfileScreen(
         )
     }
 
+    if (editingOtherProjects) {
+        var names by remember { mutableStateOf(profile.additionalProjects.joinToString("\n")) }
+        AlertDialog(
+            onDismissRequest = { editingOtherProjects = false },
+            title = { Text("Other projects") },
+            text = {
+                OutlinedTextField(value = names, onValueChange = { names = it }, label = { Text("Project names (one per line)") }, minLines = 3)
+            },
+            confirmButton = {
+                Button(onClick = {
+                    onSaveProfile(profile.copy(additionalProjects = names.lines().map { it.trim() }.filter { it.isNotEmpty() }))
+                    editingOtherProjects = false
+                }) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { editingOtherProjects = false }) { Text("Cancel") } }
+        )
+    }
+
+    editingEdu?.let { (index, ed) ->
+        var degree by remember { mutableStateOf(ed["degree"].orEmpty()) }
+        var institution by remember { mutableStateOf(ed["institution"].orEmpty()) }
+        var dates by remember { mutableStateOf(ed["dates"].orEmpty()) }
+        var details by remember { mutableStateOf(ed["details"].orEmpty()) }
+
+        AlertDialog(
+            onDismissRequest = { editingEdu = null },
+            title = { Text(if (index == null) "Add education" else "Edit education") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(value = degree, onValueChange = { degree = it }, label = { Text("Degree or qualification") })
+                    OutlinedTextField(value = institution, onValueChange = { institution = it }, label = { Text("University or school") }, singleLine = true)
+                    OutlinedTextField(value = dates, onValueChange = { dates = it }, label = { Text("Dates") }, singleLine = true)
+                    OutlinedTextField(value = details, onValueChange = { details = it }, label = { Text("Details (optional)") })
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = degree.isNotBlank() && institution.isNotBlank(),
+                    onClick = {
+                        val updated = ed + mapOf(
+                            "degree" to degree.trim(),
+                            "institution" to institution.trim(),
+                            "dates" to dates.trim(),
+                            "details" to details.trim()
+                        )
+                        val newList = if (index == null) {
+                            profile.education + updated
+                        } else {
+                            profile.education.mapIndexed { i, e -> if (i == index) updated else e }
+                        }
+                        onSaveProfile(profile.copy(education = newList))
+                        editingEdu = null
+                    }
+                ) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { editingEdu = null }) { Text("Cancel") } }
+        )
+    }
+
     editingExp?.let { (index, exp) ->
         var role by remember { mutableStateOf(exp.role) }
         var company by remember { mutableStateOf(exp.company) }
@@ -492,5 +677,46 @@ fun ProfileScreen(
             },
             dismissButton = { TextButton(onClick = { editingExp = null }) { Text("Cancel") } }
         )
+    }
+}
+
+/** A CV for no particular job, ready to open or hand to someone. */
+@Composable
+private fun GeneralCvCard(
+    profile: CandidateProfile,
+    unsavedEdits: Boolean,
+    building: Boolean,
+    onOpen: (share: Boolean) -> Unit
+) {
+    val hasName = profile.fullName.isNotBlank()
+    val sampleEntries = profile.sampleEntries()
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("General CV", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text(
+                "A PDF of your whole profile, not aimed at one job. Always up to date with what you've saved here, with no AI call. A copy goes to Downloads/JobScout.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            val warning = when {
+                !hasName -> "Add and save your full name below first."
+                sampleEntries.isNotEmpty() -> "Still has sample entries: ${sampleEntries.joinToString(", ")}. Edit or delete them before you hand it out."
+                unsavedEdits -> "Save your changes below to include them."
+                else -> null
+            }
+            warning?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Button(onClick = { onOpen(false) }, enabled = hasName && !building) {
+                    Text(if (building) "Making PDF…" else "Open")
+                }
+                OutlinedButton(onClick = { onOpen(true) }, enabled = hasName && !building) {
+                    Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Share")
+                }
+            }
+        }
     }
 }

@@ -18,6 +18,7 @@ from .models import (
     ProfileAuditSuggestions,
     QABankEntry,
     TailoredApplicationPayload,
+    TailoredProjectBlock,
 )
 
 ARTIFACTS_DIR = Path(__file__).resolve().parent.parent / "data" / "artifacts"
@@ -126,6 +127,36 @@ def _split_cover_letter_sections(body_text: str, full_name: str) -> tuple[str, l
     return salutation, cleaned_paragraphs, closing
 
 
+_CV_LENGTH_RULES = (
+    "- The CV may run to TWO A4 pages. Use the space for real detail from the profile, and never pad, repeat or invent to fill it: a shorter CV is right when the profile is short.\n"
+    "- List EVERY project in the profile, most relevant to this job first. Give the relevant ones 3-5 full bullets and the others 1-2.\n"
+    "- Include every role in the profile that helps, with 3-6 full bullets each. A full bullet says what the candidate did, how and with which tools, and the result if the profile gives one.\n"
+)
+
+
+def with_all_projects(
+    picked: list[TailoredProjectBlock], profile: CandidateProfile
+) -> list[TailoredProjectBlock]:
+    """The AI's chosen projects, then any from the profile it left out, so every project is on the CV."""
+
+    def key(name: str) -> str:
+        return re.sub(r"[\W_]+", " ", name.lower()).strip()
+
+    ids = {p.project_id for p in picked}
+    names = {key(p.name) for p in picked}
+    return picked + [
+        TailoredProjectBlock(project_id=p.id, name=p.name, bullets=p.bullets)
+        for p in profile.projects
+        if p.id not in ids and key(p.name) not in names
+    ]
+
+
+def contact_line(profile: CandidateProfile) -> str:
+    """Contact details for the document header, leaving out any that aren't filled in."""
+    parts = (profile.phone, profile.email, profile.location, profile.linkedin, profile.website)
+    return " · ".join(html.escape(p.strip()) for p in parts if p.strip())
+
+
 def render_cv_html(profile: CandidateProfile, tailored: TailoredApplicationPayload) -> str:
     """Render an ATS-clean, single/two-page engineering CV with crisp typography."""
     exp_html = []
@@ -227,7 +258,7 @@ def render_cv_html(profile: CandidateProfile, tailored: TailoredApplicationPaylo
     <h1>{html.escape(profile.full_name.upper())}</h1>
     <div class="headline">{html.escape(tailored.tailored_headline)}</div>
     <div class="contact">
-      {html.escape(profile.phone)} · {html.escape(profile.email)} · {html.escape(profile.location)} · {html.escape(profile.linkedin)}<br/>
+      {contact_line(profile)}<br/>
       <strong>Work Rights:</strong> {html.escape(profile.work_rights)} | <strong>Languages:</strong> {html.escape(profile.languages)}
     </div>
   </div>
@@ -306,7 +337,7 @@ def render_cover_letter_html(
     <h1>{html.escape(profile.full_name.upper())}</h1>
     {f'<div class="headline">{html.escape(subtitle)}</div>' if subtitle else ''}
     <div class="contact">
-      {html.escape(profile.phone)} · {html.escape(profile.email)} · {html.escape(profile.location)} · {html.escape(profile.linkedin)}
+      {contact_line(profile)}
     </div>
   </div>
   <div class="date">{html.escape(date_str)}</div>
@@ -399,8 +430,9 @@ class ApplicationTailorService:
             "for a New Zealand engineering role.\n"
             "STRICT ANTI-HALLUCINATION RULES:\n"
             + "\n".join(f"- {r}" for r in profile.strict_truth_rules)
-            + "\n- Keep the CV crisp and tightly formatted so it fits cleanly onto ONE A4 page (select top 3 most relevant projects, keep bullets punchy).\n"
-            "- Cover letter must be crisp, human, specific to the employer's actual product/domain, and 220–320 words."
+            + "\n"
+            + _CV_LENGTH_RULES
+            + "- Cover letter must be crisp, human, specific to the employer's actual product/domain, and 220–320 words."
         )
 
         qa_summary = [
@@ -427,6 +459,7 @@ class ApplicationTailorService:
             response_schema=TailoredApplicationPayload,
             temperature=0.25,
         )
+        payload.selected_projects = with_all_projects(payload.selected_projects, profile)
 
         # Render HTML & PDF artifacts into data/artifacts/<job_id>_<company>_<title>/
         return await self.render_artifacts_from_payload(

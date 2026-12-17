@@ -172,6 +172,7 @@ class CandidateProfile(BaseModel):
     email: str
     location: str
     linkedin: str
+    website: str = ""
     work_rights: str
     languages: str
     base_summary: str
