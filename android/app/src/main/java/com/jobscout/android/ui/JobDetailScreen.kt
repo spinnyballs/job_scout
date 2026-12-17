@@ -81,6 +81,7 @@ fun JobDetailScreen(
     onAnalyzeFit: (Long) -> Unit,
     onTailorAndPdf: (Long, String) -> Unit,
     onRenderSavedPdfs: (Long) -> Unit,
+    onCvSectionOrderChange: (Long, List<String>) -> Unit,
     onOpenPdf: (String) -> Unit,
     onStatusChange: (JobRecord, JobStatus) -> Unit,
     onStopTailor: (Long) -> Unit,
@@ -237,6 +238,7 @@ fun JobDetailScreen(
                         queuePosition = queuePosition,
                         onTailor = { startTailor() },
                         onRenderSavedPdfs = { onRenderSavedPdfs(job.id) },
+                        onCvSectionOrderChange = { onCvSectionOrderChange(job.id, it) },
                         onOpenPdf = onOpenPdf,
                         onStop = { onStopTailor(job.id) },
                         draftChat = draftChat
@@ -585,6 +587,7 @@ private fun ApplicationTab(
     queuePosition: Int,
     onTailor: () -> Unit,
     onRenderSavedPdfs: () -> Unit,
+    onCvSectionOrderChange: (List<String>) -> Unit,
     onOpenPdf: (String) -> Unit,
     onStop: () -> Unit,
     draftChat: DraftChatUi
@@ -687,6 +690,7 @@ private fun ApplicationTab(
                         Text("Rebuild PDFs (no AI call)")
                     }
                 }
+                CvSectionOrderRow(order = job.tailoredPackage.sectionOrder, enabled = !busy, onChange = onCvSectionOrderChange)
             }
         }
     }

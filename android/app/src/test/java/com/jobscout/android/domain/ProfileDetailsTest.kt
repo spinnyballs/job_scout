@@ -45,15 +45,17 @@ class ProfileDetailsTest {
     @Test
     fun cvShowsTheNameAndSkipsEmptyContactDetails() {
         val html = TailorService.renderCvHtml(mine, letter("x"))
-        assertTrue("SAM TAYLOR" in html)
-        assertTrue("021 555 0123 · Auckland, New Zealand<br/>" in html)
+        assertTrue("<h1>Sam Taylor</h1>" in html)
+        assertTrue("<b>Phone:</b> 021 555 0123" in html)
+        assertFalse("Email:" in html)
+        assertFalse("LinkedIn:" in html)
     }
 
     @Test
     fun coverLetterIsSignedOnceWithTheName() {
         val html = TailorService.renderCoverLetterHtml(mine, letter("Dear Team,\n\nHello.\n\nKind regards,\nSam Taylor"), "Role", "Acme")
         assertEquals(1, Regex("Sam Taylor</div>").findAll(html).count())
-        assertTrue("SAM TAYLOR" in html)
+        assertTrue("<h1>Sam Taylor</h1>" in html)
     }
 
     @Test
@@ -68,8 +70,9 @@ class ProfileDetailsTest {
     @Test
     fun aPersonalSiteShowsOnBothDocumentsOnlyWhenSet() {
         val withSite = mine.copy(website = "samtaylor.nz")
-        assertTrue("Auckland, New Zealand · samtaylor.nz" in TailorService.renderCvHtml(withSite, letter("x")))
-        assertTrue("Auckland, New Zealand · samtaylor.nz" in TailorService.renderCoverLetterHtml(withSite, letter("x"), "Role", "Acme"))
+        assertTrue("<b>Web:</b> samtaylor.nz" in TailorService.renderCvHtml(withSite, letter("x")))
+        assertTrue("<b>Web:</b> samtaylor.nz" in TailorService.renderCoverLetterHtml(withSite, letter("x"), "Role", "Acme"))
+        assertFalse("Web:" in TailorService.renderCvHtml(mine, letter("x")))
         assertEquals("", bundled.website)
     }
 }

@@ -1,0 +1,12 @@
+/* The cover letter page: the same header as the CV, then a plain letter. */
+
+@page { size: A4; margin: 16mm 20mm 18mm 20mm; }
+body { font-size: 10pt; line-height: 1.5; }
+
+header { border-bottom: 1.2pt solid #14284b; margin-bottom: 16pt; }
+.date { font-size: 9.4pt; color: #3a4350; margin-bottom: 10pt; }
+.subject { font-weight: 700; font-size: 10.4pt; color: #14284b; margin-bottom: 14pt; }
+.salutation { font-weight: 600; margin-bottom: 11pt; }
+p { margin-bottom: 11pt; }
+.signoff { margin-top: 16pt; }
+.sig-name { margin-top: 12pt; font-weight: 700; color: #14284b; }

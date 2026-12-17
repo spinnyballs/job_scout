@@ -39,6 +39,12 @@ android {
     buildFeatures {
         compose = true
     }
+
+    // The CV page design (styles, fonts, section list) is shared with the desktop app.
+    sourceSets["main"].resources {
+        srcDir("../../shared")
+        exclude("**/*.md")
+    }
 }
 
 dependencies {

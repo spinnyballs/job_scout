@@ -380,6 +380,7 @@ fun JobScoutApp(vm: MainViewModel) {
                         onAnalyzeFit = { vm.analyzeFit(it) },
                         onTailorAndPdf = { jobId, angle -> vm.tailorAndRenderPdf(jobId, angle) },
                         onRenderSavedPdfs = { vm.renderPdfsFromSavedPackage(it) },
+                        onCvSectionOrderChange = { jobId, order -> vm.setCvSectionOrder(jobId, order) },
                         onOpenPdf = { vm.sharePdf(it) },
                         onStatusChange = { j, status -> vm.changeStatus(j, status) },
                         onStopTailor = { vm.stopTailor(it) },
