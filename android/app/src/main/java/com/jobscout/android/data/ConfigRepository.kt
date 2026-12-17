@@ -2,6 +2,7 @@ package com.jobscout.android.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.jobscout.android.domain.withoutSampleDetails
 import com.jobscout.android.model.CandidateProfile
 import com.jobscout.android.model.QABankEntry
 import com.jobscout.android.model.ScannerConfig
@@ -49,12 +50,13 @@ class ConfigRepository(private val context: Context) {
             val assetText = context.assets.open("candidate_profile.json").bufferedReader().use { it.readText() }
             profileFile.writeText(assetText)
         }
-        return json.decodeFromString(profileFile.readText())
+        return json.decodeFromString<CandidateProfile>(profileFile.readText()).withoutSampleDetails()
     }
 
     fun saveProfile(profile: CandidateProfile): CandidateProfile {
-        profileFile.writeText(json.encodeToString(profile))
-        return profile
+        val cleaned = profile.withoutSampleDetails()
+        profileFile.writeText(json.encodeToString(cleaned))
+        return cleaned
     }
 
     fun loadDefaultQaEntries(): List<QABankEntry> {

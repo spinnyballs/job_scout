@@ -66,6 +66,7 @@ class TailorRunner(context: Context) {
             } else {
                 val provider = LlmProviderRegistry.create(configRepo.loadConfig().llm, configRepo)
                 val profile = configRepo.loadProfile()
+                profile.requireName() // before paying for the AI call
                 val qa = onDb { listQaEntries() }
                 val generated = TailorService.generateTailoredPackage(provider, profile, rec, qa, extraAngle)
                 val model = provider.currentModelName()
@@ -113,6 +114,7 @@ class TailorRunner(context: Context) {
         onStep: suspend (TailorStep) -> Unit = {}
     ) {
         val profile = configRepo.loadProfile()
+        profile.requireName()
         val outDir = File(app.filesDir, "artifacts/${artifactFolderName(rec)}")
         withContext(Dispatchers.IO) { outDir.mkdirs() }
 

@@ -220,6 +220,12 @@ object TailorService {
         }
     }
 
+    /** Contact details for the document header, leaving out any that aren't filled in. */
+    private fun contactLine(profile: CandidateProfile): String =
+        listOf(profile.phone, profile.email, profile.location, profile.linkedin)
+            .filter { it.isNotBlank() }
+            .joinToString(" · ") { esc(it.trim()) }
+
     fun renderCvHtml(profile: CandidateProfile, tailored: TailoredApplicationPayload): String {
         val expHtml = tailored.selectedExperiences.joinToString("") { exp ->
             val bullets = exp.bullets.joinToString("\n") { "<li>${esc(it)}</li>" }
@@ -311,7 +317,7 @@ object TailorService {
     <h1>${esc(profile.fullName.uppercase())}</h1>
     <div class="headline">${esc(tailored.tailoredHeadline)}</div>
     <div class="contact">
-      ${esc(profile.phone)} · ${esc(profile.email)} · ${esc(profile.location)} · ${esc(profile.linkedin)}<br/>
+      ${contactLine(profile)}<br/>
       <strong>Work Rights:</strong> ${esc(profile.workRights)} | <strong>Languages:</strong> ${esc(profile.languages)}
     </div>
   </div>
@@ -361,6 +367,8 @@ object TailorService {
         }
 
         val nameNorm = fullName.trim().replace(Regex("\\s+"), " ").lowercase()
+        // Letters written before the name was filled in are signed with a placeholder.
+        val signedNames = setOf(nameNorm, "your name", "name")
         while (paragraphs.isNotEmpty()) {
             val tailLines = paragraphs.last().split("\n").map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
             if (tailLines.isEmpty()) {
@@ -371,7 +379,7 @@ object TailorService {
             while (tailLines.isNotEmpty()) {
                 val last = tailLines.last()
                 val lastNorm = last.lowercase().replace(Regex("[^a-z0-9 ]+"), "").trim()
-                if (lastNorm == nameNorm || last.lowercase() in listOf("[your name]", "[name]") ||
+                if (lastNorm in signedNames ||
                     Regex("^\\+?\\d[\\d\\s\\-()]{6,}$").matches(last) || ("@" in last && last.length < 60 && " " !in last)
                 ) {
                     tailLines.removeAt(tailLines.lastIndex)
@@ -382,7 +390,7 @@ object TailorService {
                 if (mClose != null && mClose.range.first == 0) {
                     val after = last.substring(mClose.range.last + 1).trim(' ', ',', '.', '!', '-', '\t')
                     val afterNorm = after.lowercase().replace(Regex("[^a-z0-9 ]+"), "").trim()
-                    if (after.isEmpty() || afterNorm == nameNorm) {
+                    if (after.isEmpty() || afterNorm in signedNames) {
                         closing = mClose.value.trim(' ', ',', '.', '!').replaceFirstChar { it.uppercaseChar() } + ","
                         tailLines.removeAt(tailLines.lastIndex)
                         changed = true
@@ -457,7 +465,7 @@ object TailorService {
     <h1>${esc(profile.fullName.uppercase())}</h1>
     ${if (subtitle.isNotBlank()) "<div class=\"headline\">${esc(subtitle)}</div>" else ""}
     <div class="contact">
-      ${esc(profile.phone)} · ${esc(profile.email)} · ${esc(profile.location)} · ${esc(profile.linkedin)}
+      ${contactLine(profile)}
     </div>
   </div>
   <div class="date">${esc(dateStr)}</div>
