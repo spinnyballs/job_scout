@@ -67,7 +67,7 @@ class CvPageTest {
 
     @Test
     fun eachSkillCategoryIsOneRunOfTextNotATable() {
-        // A table beside the left column of headings made text extractors read the page out of order.
+        // A table made text extractors read the page out of order.
         val html = TailorService.renderCvHtml(profile, cv())
         assertTrue("<div class=\"skill\"><b>Hardware &amp; Testing:</b> " in html)
         assertFalse("<table" in html)

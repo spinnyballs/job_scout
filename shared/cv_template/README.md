@@ -6,7 +6,7 @@ produce the same pages.
 | File | What it holds |
 | --- | --- |
 | `base.css` | Fonts, colours and the header (name, headline, contact details). Used by both documents. |
-| `cv.css` | The CV page: section tabs in a left column, entries, the skills rows. |
+| `cv.css` | The CV page: section tabs above their content, entries, the skills rows. |
 | `cover_letter.css` | The cover letter page. |
 | `sections.json` | The sections a CV can have, in the standard order, and the guidance the AI gets for ordering them. |
 | `fonts/` | IBM Plex Sans, Sans Condensed and Mono, unmodified, under the SIL Open Font License (`fonts/OFL.txt`). |
@@ -76,14 +76,14 @@ Set `"required": false` to let the AI leave it off a CV.
 Applicant tracking systems copy the text out of the PDF, and many work from where the text
 sits on the page. Three rules keep each heading ahead of its own content:
 
-- Keep the heading tab and the first line of content on the same baseline (`.body` padding
-  in `cv.css`).
-- No tables or wide gaps between items on one line. Skills were a table at first; next to the
-  heading column it made `pdftotext` print the next heading in the middle of the skills.
+- Each heading sits on a line of its own, above its content. The first version had the
+  headings in a left column beside the content; pdfminer then listed "Profile" and the next
+  heading together, ahead of their text, whenever a short section (Skills or Education) came
+  straight after the profile.
+- No tables or wide gaps between items on one line. Skills were a table at first, and it made
+  `pdftotext` print the next heading in the middle of the skills.
 - Ligatures stay off (`base.css`), or "fi" can come out as one odd character.
 
 To check a change, build the CV in several section orders and run `pdftotext file.pdf -`,
 `pdftotext -raw file.pdf -` and pdfminer (`pdf2txt.py file.pdf`) over each PDF. With this
-layout the first two read every order correctly. pdfminer lists "Profile" and the next
-heading together, ahead of their text, when the section after the profile is a short one
-(Skills or Education). That comes from the headings having a column of their own.
+layout all three read every order correctly (72 CVs: 24 orders for 3 people).

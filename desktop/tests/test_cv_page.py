@@ -150,7 +150,7 @@ def test_tailoring_keeps_a_valid_section_order(profile, tmp_path, monkeypatch):
 
 
 def test_each_skill_category_is_one_row_of_text_not_a_table(profile):
-    # A table beside the heading column made text extraction print the next heading inside the skills.
+    # A table made text extraction print the next heading inside the skills.
     payload = draft(profile, tailored_skills={"Tools": "Altium, KiCad", "Empty": "  "})
     page = render_cv_html(profile, payload, inline_fonts=False)
     assert '<div class="skill"><b>Tools:</b> Altium, KiCad</div>' in page
