@@ -16,7 +16,7 @@ from .config import ConfigManager
 from .models import ExtractedJDMetadata, JobStatus, NormalizedJob, ScannerConfig, ScanRunSummary
 from .scoring import html_to_clean_text, score_job
 from .sources import get_adapter
-from .sources.seek import parse_seek_url_or_id
+from .sources.seek import looks_like_agency, parse_explicit_salary, parse_seek_job_page, parse_seek_url_or_id, seek_job_url
 from .storage import JobStore
 
 
@@ -75,6 +75,21 @@ def parse_salary_text(raw: str) -> tuple[str, int | None, int | None]:
         return single_m.group(0).strip(), None, None
 
     return "", None, None
+
+
+def _one_line(value: str | None) -> str:
+    return re.sub(r"\s+", " ", value or "").strip()
+
+
+_ARRANGEMENT_RE = re.compile(r"\s*\((hybrid|remote|on-?site)\)\s*$", re.I)
+
+
+def _split_work_arrangement(location: str) -> tuple[str, str]:
+    """SEEK writes 'Auckland CBD, Auckland (Hybrid)': the place, and how the work is done."""
+    m = _ARRANGEMENT_RE.search(location)
+    if not m:
+        return location, ""
+    return location[: m.start()].strip(), m.group(1).capitalize()
 
 
 def format_pasted_jd(raw_jd: str) -> tuple[str, str, list[str], str]:
@@ -532,6 +547,73 @@ class ScannerOrchestrator:
             return saved or self.store.get_job(row_id)  # type: ignore[return-value]
         finally:
             await adapter.aclose()
+
+    def import_job_from_page(
+        self,
+        *,
+        url: str,
+        title: str,
+        company: str = "",
+        location: str = "",
+        work_type: str = "",
+        salary_label: str = "",
+        classifications: list[str] | None = None,
+        description_html: str = "",
+        description_text: str = "",
+    ) -> tuple[dict[str, Any], bool]:
+        """Save a SEEK job ad as read from the page open in the user's browser (the Chrome extension).
+
+        Nothing is fetched from SEEK: the browser has already loaded the ad, so this works while
+        SEEK turns away the scanner's own requests. What the page shows wins; anything it doesn't
+        show keeps what an earlier scan saved. Returns (saved job, whether it is new)."""
+        source_id, external_id = parse_seek_job_page(url)
+        title_val = _one_line(title)
+        if not title_val:
+            raise ValueError("Couldn't find the job title on that page. Wait for the ad to finish loading and try again.")
+        ad = description_html.strip()
+        if ad and re.search(r"<[a-z]", ad, re.I) and not re.search(r"<(p|div|ul|ol|li|br|h[1-6])\b", ad, re.I):
+            ad = f"<div>{ad}</div>"  # markup with no block tags is still markup, not text to escape
+        desc_html, desc_text, bullets, teaser = format_pasted_jd(ad or description_text.strip())
+        if len(desc_text) < 50:
+            raise ValueError("Couldn't find the job description on that page. Wait for the ad to finish loading and try again.")
+
+        config = self.config_mgr.load()
+        existing = self.store.get_existing_job(source_id, external_id)
+        if existing:
+            # get_job reads the list columns (bullets, classifications...) that the raw row keeps as JSON.
+            norm = self._row_to_normalized(self.store.get_job(existing["id"]) or existing)
+        else:
+            norm = NormalizedJob(source=source_id, external_id=external_id, url="", title="", company="")
+        norm.url = seek_job_url(source_id, external_id)
+        if "Manual Link" not in norm.matched_queries:
+            # Scored like a pasted SEEK link: the user picked this ad themselves.
+            norm.matched_queries.append("Manual Link")
+
+        place, arrangement = _split_work_arrangement(_one_line(location))
+        norm.title = title_val
+        norm.company = _one_line(company) or norm.company or "Private Advertiser"
+        norm.is_agency = looks_like_agency(norm.company)
+        norm.location = place or norm.location
+        norm.work_arrangement = arrangement or norm.work_arrangement
+        norm.work_type = _one_line(work_type) or norm.work_type
+        page_classes = [_one_line(c) for c in (classifications or []) if _one_line(c)]
+        norm.classifications = page_classes or norm.classifications
+        norm.description_html, norm.description_text = desc_html, desc_text
+        norm.teaser = norm.teaser or teaser
+        norm.bullet_points = norm.bullet_points or bullets
+        salary_val = _one_line(salary_label)
+        if salary_val:
+            norm.salary_label = salary_val
+            smin, smax = parse_explicit_salary(salary_val)
+            if smin is not None:
+                norm.salary_est_min, norm.salary_est_max = smin, smax
+
+        bd = score_job(norm, config)
+        row_id, is_new = self.store.upsert_job(norm, bd)
+        saved = self.store.get_job(row_id)
+        if saved and not saved.get("blocked_reason") and saved.get("status") == JobStatus.DISCOVERED.value:
+            saved = self.store.update_job_triage(row_id, status=JobStatus.SHORTLISTED.value)
+        return (saved or self.store.get_job(row_id)), is_new  # type: ignore[return-value]
 
     async def import_pasted_job(
         self,
