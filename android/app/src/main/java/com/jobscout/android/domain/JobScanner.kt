@@ -6,6 +6,7 @@ import com.jobscout.android.data.JobStore
 import com.jobscout.android.model.NormalizedJob
 import com.jobscout.android.model.ScanProgress
 import com.jobscout.android.model.ScannerConfig
+import com.jobscout.android.network.SeekBlockedException
 import com.jobscout.android.network.SeekClient
 import kotlin.coroutines.cancellation.CancellationException
 
@@ -44,7 +45,9 @@ class JobScanner(private val context: Context) {
         try {
             val batch = linkedMapOf<String, NormalizedJob>()
             var fetched = 0
-            enabledQueries.forEachIndexed { idx, q ->
+            var queriesFailed = 0
+            var blocked = false
+            for ((idx, q) in enabledQueries.withIndex()) {
                 update(progress.copy(message = "[${idx + 1}/${enabledQueries.size}] ${q.name}..."))
                 try {
                     val items = client.search(cfg.defaultBoard, q)
@@ -60,6 +63,8 @@ class JobScanner(private val context: Context) {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
+                    queriesFailed++
+                    blocked = e is SeekBlockedException
                     errors.add("${q.name}: ${e.message}")
                 }
                 update(
@@ -69,7 +74,10 @@ class JobScanner(private val context: Context) {
                         errors = errors.toList()
                     )
                 )
+                // Once SEEK refuses, the other searches would only be refused too.
+                if (blocked) break
             }
+            val firstSearchError = errors.firstOrNull()
 
             update(progress.copy(stage = "enriching"))
             val itemsList = batch.values.toList()
@@ -154,13 +162,15 @@ class JobScanner(private val context: Context) {
                 }
             }
 
-            update(
-                progress.copy(
-                    isRunning = false,
-                    stage = "done",
-                    message = "Done: $newCount new jobs ($fetched scanned)"
-                )
+            val outcome = scanOutcome(
+                queriesTotal = enabledQueries.size,
+                queriesFailed = queriesFailed,
+                blocked = blocked,
+                fetched = fetched,
+                newJobs = newCount,
+                firstError = firstSearchError
             )
+            update(progress.copy(isRunning = false, stage = outcome.stage, message = outcome.message))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

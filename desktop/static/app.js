@@ -474,7 +474,8 @@ function pollScanProgress() {
       clearInterval(state.pollTimer);
       state.pollTimer = null;
       $("btn-scan").disabled = false;
-      setTimeout(() => $("scan-banner").classList.add("hidden"), 3500);
+      // Leave a failure up long enough to read.
+      setTimeout(() => $("scan-banner").classList.add("hidden"), st.stage === "error" ? 15000 : 3500);
       await Promise.all([loadStats(), loadJobs()]);
     }
   };

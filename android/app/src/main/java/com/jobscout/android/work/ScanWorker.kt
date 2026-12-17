@@ -42,7 +42,7 @@ class ScanWorker(appContext: Context, params: WorkerParameters) : CoroutineWorke
             updateNotification(p)
         }
 
-        WorkNotifications.showScanResult(applicationContext, final.message)
+        WorkNotifications.showScanResult(applicationContext, final.message, failed = final.stage == "error")
         // A failed scan still "succeeds" as work: the error is in the output for the UI to show.
         return Result.success(
             Data.Builder()

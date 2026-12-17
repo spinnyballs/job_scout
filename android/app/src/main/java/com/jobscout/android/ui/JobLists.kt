@@ -352,7 +352,8 @@ private fun ScanCard(scan: ScanProgress, onRunScan: () -> Unit, onStopScan: () -
                         else -> "Look for new jobs on SEEK"
                     },
                     style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 2,
+                    color = if (showResult && scan.stage == "error") MaterialTheme.colorScheme.error else Color.Unspecified,
+                    maxLines = if (showResult) 5 else 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .weight(1f)

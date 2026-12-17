@@ -22,6 +22,8 @@ async def _run_cli_scan(source: str | None, probes: int) -> None:
     orch = ScannerOrchestrator(store=store, config_mgr=cfg)
     print("Starting scan...")
     summary = await orch.run_scan(source_id=source, max_auto_salary_probes=probes)
+    if orch.state.stage == "error":
+        print(orch.state.message)
     print(
         f"Done! Scanned {summary.total_fetched} listings across {summary.queries_run} queries -> "
         f"{summary.new_jobs} new, {summary.updated_jobs} updated, {summary.blocked_jobs} blocked, "

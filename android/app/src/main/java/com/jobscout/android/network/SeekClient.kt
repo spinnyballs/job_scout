@@ -29,6 +29,9 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+/** SEEK refused a search outright (HTTP 403), so sending more searches won't help. */
+class SeekBlockedException(code: Int) : IllegalStateException("SEEK search HTTP $code")
+
 class SeekClient(private val requestDelayMs: Int = 220) {
 
     private val client = OkHttpClient.Builder()
@@ -194,6 +197,7 @@ query jobDetails(${'$'}jobId: ID!, ${'$'}jobDetailsViewedCorrelationId: String!,
                 .build()
 
             val bodyStr = client.newCall(req).execute().use { resp ->
+                if (resp.code == 403) throw SeekBlockedException(resp.code)
                 if (!resp.isSuccessful) throw IllegalStateException("SEEK search HTTP ${resp.code}")
                 resp.body?.string() ?: "{}"
             }
