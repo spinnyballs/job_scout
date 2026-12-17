@@ -16,8 +16,12 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+import json
+
+from . import cv_template, draft_chat
 from .apply_copilot import ApplyCopilotManager
 from .config import ConfigManager
+from .draft_chat import DraftChatMessage, DraftChatReply, DraftChatStore
 from .llm import get_llm_provider, list_llm_providers
 from .models import (
     CandidateProfile,
@@ -26,13 +30,16 @@ from .models import (
     PhoneSyncRequest,
     QABankEntry,
     ScannerConfig,
+    TailoredApplicationPayload,
 )
 from .phone_sync import PairingError, PhoneSyncAuth, is_loopback_host
-from .profile import ProfileManager, SecretsManager
+from .profile import AboutMe, ProfileManager, SecretsManager, require_name, sample_leftovers, without_sample_details
 from .scanner import ScannerOrchestrator
+from .security import is_dashboard_request
 from .sources import list_adapters
+from .sources.seek import search_page_url
 from .storage import JobStore
-from .tailor import ARTIFACTS_DIR, ApplicationTailorService
+from .tailor import ARTIFACTS_DIR, TAILOR_STEPS, ApplicationTailorService
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
@@ -51,6 +58,8 @@ store = JobStore()
 config_mgr = ConfigManager()
 profile_mgr = ProfileManager()
 secrets_mgr = SecretsManager()
+about_me_store = AboutMe()
+chat_store = DraftChatStore()
 tailor_svc = ApplicationTailorService()
 copilot = ApplyCopilotManager()
 orchestrator = ScannerOrchestrator(store=store, config_mgr=config_mgr)
@@ -83,10 +92,19 @@ app = FastAPI(title="Job Scout — Scan, Tailor & Triage", version="0.3.0", life
 @app.middleware("http")
 async def restrict_lan_access(request: Request, call_next):
     client_host = request.client.host if request.client else None
-    if not is_loopback_host(client_host) and request.url.path not in LAN_ALLOWED_PATHS:
+    if request.url.path in LAN_ALLOWED_PATHS:
+        # Paired phones call these two from the LAN; each checks its own pairing code or token.
+        return await call_next(request)
+    if not is_loopback_host(client_host):
         return JSONResponse(
             status_code=403,
             content={"detail": "Only Phone Sync is reachable from other devices. Open the dashboard on this computer."},
+        )
+    if not is_dashboard_request(request.headers.get("host"), request.headers.get("origin")):
+        # Another website open in this browser, or a domain pointed at this computer.
+        return JSONResponse(
+            status_code=403,
+            content={"detail": "This request didn't come from the Job Scout page on this computer."},
         )
     return await call_next(request)
 
@@ -122,6 +140,29 @@ class TailorRequest(BaseModel):
 class TailorQueueEnqueueRequest(BaseModel):
     job_ids: list[int]
     extra_angle: str = ""
+
+
+class AboutMeRequest(BaseModel):
+    text: str = ""
+
+
+class ChatSendRequest(BaseModel):
+    message: str
+
+
+class ChatNoteRequest(BaseModel):
+    save: bool
+
+
+class DraftEditRequest(BaseModel):
+    """Hand edits to a tailored draft. Parts left out stay as they are."""
+
+    tailored_headline: str | None = None
+    tailored_summary: str | None = None
+    cover_letter_subject: str | None = None
+    cover_letter_body: str | None = None
+    # Section ids on the CV, top to bottom. A section left out is hidden; an empty list means the standard order.
+    section_order: list[str] | None = None
 
 
 class LLMSettingsPayload(BaseModel):
@@ -212,7 +253,7 @@ async def api_list_jobs(
     include_blocked: bool = False,
     synced_from_phone: bool = False,
     sort: str = "score",
-    limit: int = 250,
+    limit: int = 2000,
 ) -> dict[str, Any]:
     items = store.list_jobs(
         status=status,
@@ -224,7 +265,7 @@ async def api_list_jobs(
         sort=sort,
         limit=limit,
     )
-    return {"jobs": items, "count": len(items)}
+    return {"jobs": items, "count": len(items), "total": store.get_stats()["total"]}
 
 
 @app.get("/api/jobs/{job_id}")
@@ -378,7 +419,7 @@ async def api_analyze_fit(job_id: int) -> dict[str, Any]:
     profile = profile_mgr.load()
     try:
         provider = get_llm_provider(cfg.llm, secrets_mgr)
-        fit = await tailor_svc.analyze_fit(provider, profile, job)
+        fit = await tailor_svc.analyze_fit(provider, profile, job, about_me=about_me_store.load())
     except ValueError as exc:
         logger.warning("Fit analysis ValueError for job %s: %s", job_id, exc)
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -390,27 +431,8 @@ async def api_analyze_fit(job_id: int) -> dict[str, Any]:
     return {"job": updated, "fit": fit.model_dump()}
 
 
-@app.post("/api/jobs/{job_id}/tailor")
-async def api_tailor_job(job_id: int, req: TailorRequest) -> dict[str, Any]:
-    job = store.get_job(job_id)
-    if not job:
-        raise HTTPException(status_code=404, detail="Job not found")
-    cfg = config_mgr.load()
-    profile = profile_mgr.load()
-    qa_entries = store.list_qa_entries()
-    try:
-        provider = get_llm_provider(cfg.llm, secrets_mgr)
-        result = await tailor_svc.generate_tailored_package(
-            provider, profile, job, qa_entries, extra_angle=req.extra_angle
-        )
-    except ValueError as exc:
-        logger.warning("Tailoring ValueError for job %s: %s", job_id, exc)
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except Exception as exc:
-        logger.exception("Tailoring failed for job %s", job_id)
-        raise HTTPException(status_code=500, detail=f"Tailoring failed: {exc}") from exc
-
-    pkg_with_urls = {
+def _package_with_urls(result: dict[str, Any]) -> dict[str, Any]:
+    return {
         **result["payload"],
         "model_used": result["model_used"],
         "cv_pdf_url": _artifact_url(result["cv_pdf_path"]),
@@ -418,26 +440,119 @@ async def api_tailor_job(job_id: int, req: TailorRequest) -> dict[str, Any]:
         "cover_letter_pdf_url": _artifact_url(result["cover_letter_pdf_path"]),
         "cover_letter_html_url": _artifact_url(result["cover_letter_html_path"]),
         "artifact_dir": result["artifact_dir"],
+        # Why a PDF is missing, in plain words, so the page can say so instead of hiding the button.
+        "pdf_error": result.get("pdf_error"),
     }
-    updated = store.save_tailored_package(
-        job_id,
-        pkg_with_urls,
-        result["cv_pdf_path"],
-        result["cover_letter_pdf_path"],
+
+
+async def _tailor_and_save(job: dict[str, Any], *, extra_angle: str = "", on_step=None) -> dict[str, Any]:
+    """One AI call for the CV and cover letter, then the PDFs. Returns the saved job."""
+    cfg = config_mgr.load()
+    provider = get_llm_provider(cfg.llm, secrets_mgr)
+    result = await tailor_svc.generate_tailored_package(
+        provider,
+        profile_mgr.load(),
+        job,
+        store.list_qa_entries(),
+        extra_angle=extra_angle,
+        about_me=about_me_store.load(),
+        on_step=on_step,
     )
-    return {"job": updated, "package": pkg_with_urls}
+    pkg = _package_with_urls(result)
+    updated = store.save_tailored_package(job["id"], pkg, result["cv_pdf_path"], result["cover_letter_pdf_path"])
+    return updated or job
+
+
+async def _save_draft(job: dict[str, Any], payload: TailoredApplicationPayload, *, on_step=None) -> dict[str, Any]:
+    """Save a changed draft and rebuild its preview and PDFs. No AI call."""
+    old_pkg = job.get("tailored_package") or {}
+    result = await tailor_svc.render_artifacts_from_payload(
+        profile=profile_mgr.load(),
+        payload=payload,
+        job=job,
+        model_used=old_pkg.get("model_used") or "saved",
+        on_step=on_step,
+    )
+    pkg = _package_with_urls(result)
+    updated = store.save_tailored_package(job["id"], pkg, result["cv_pdf_path"], result["cover_letter_pdf_path"])
+    return updated or job
+
+
+def _draft_of(job: dict[str, Any]) -> TailoredApplicationPayload | None:
+    pkg = job.get("tailored_package")
+    if not pkg:
+        return None
+    try:
+        return TailoredApplicationPayload.model_validate(pkg)
+    except ValueError:
+        return None
+
+
+@app.post("/api/jobs/{job_id}/tailor")
+async def api_tailor_job(job_id: int, req: TailorRequest) -> dict[str, Any]:
+    job = store.get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    try:
+        updated = await _tailor_and_save(job, extra_angle=req.extra_angle)
+    except ValueError as exc:
+        logger.warning("Tailoring ValueError for job %s: %s", job_id, exc)
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Tailoring failed for job %s", job_id)
+        raise HTTPException(status_code=500, detail=f"Tailoring failed: {exc}") from exc
+    return {"job": updated, "package": updated.get("tailored_package")}
+
+
+@app.post("/api/jobs/{job_id}/build-pdfs")
+async def api_build_pdfs(job_id: int) -> dict[str, Any]:
+    """Rebuild the preview and PDFs from the saved draft, e.g. to pick up a new CV design. No AI call."""
+    job = store.get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    draft = _draft_of(job)
+    if draft is None:
+        raise HTTPException(status_code=400, detail="There is no CV or cover letter for this job yet.")
+    try:
+        updated = await _save_draft(job, draft)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"job": updated}
+
+
+@app.put("/api/jobs/{job_id}/draft")
+async def api_edit_draft(job_id: int, req: DraftEditRequest) -> dict[str, Any]:
+    """Save hand edits to the draft's text and rebuild the documents. No AI call."""
+    job = store.get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    draft = _draft_of(job)
+    if draft is None:
+        raise HTTPException(status_code=400, detail="There is no CV or cover letter for this job yet.")
+    edits = {k: v for k, v in req.model_dump().items() if v is not None}
+    if "section_order" in edits:
+        # An empty list goes back to the standard order; otherwise a section left out stays hidden.
+        edits["section_order"] = cv_template.order_for_page(edits["section_order"]) if edits["section_order"] else []
+    try:
+        updated = await _save_draft(job, draft.model_copy(update=edits))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"job": updated}
 
 
 class TailorQueueManager:
     """Parallel background queue for batch CV + Cover Letter tailoring."""
 
-    MAX_CONCURRENT = 20
+    # A few at a time: more than this trips the AI providers' rate limits and slows every job down.
+    MAX_CONCURRENT = 3
 
     def __init__(self) -> None:
         self.is_running: bool = False
         self.cancel_requested: bool = False
         self.batch_seq: int = 0
-        self.active_jobs: dict[int, dict[str, str]] = {}
+        self.active_jobs: dict[int, dict[str, Any]] = {}
+        # Why the last attempt for a job failed, kept until it is tried again, so the job page can say so.
+        self.last_errors: dict[int, str] = {}
         self.queued_ids: list[int] = []
         self.angles: dict[int, str] = {}
         self.completed_ids: list[int] = []
@@ -456,6 +571,10 @@ class TailorQueueManager:
             "cancel_requested": self.cancel_requested,
             "batch_seq": self.batch_seq,
             "active_ids": active_ids,
+            "active": [
+                {"job_id": jid, "step_total": len(TAILOR_STEPS), **info} for jid, info in self.active_jobs.items()
+            ],
+            "last_errors": {str(jid): err for jid, err in self.last_errors.items()},
             "current_job_id": active_ids[0] if active_ids else None,
             "current_title": first_active["title"] if first_active else "",
             "current_company": first_active["company"] if first_active else "",
@@ -490,6 +609,7 @@ class TailorQueueManager:
             if not job or job.get("status") == "blocked":
                 continue
             valid_new.append(jid)
+            self.last_errors.pop(jid, None)
             if extra_angle.strip():
                 self.angles[jid] = extra_angle.strip()
 
@@ -547,49 +667,37 @@ class TailorQueueManager:
                     return
                 title = job.get("title") or title
                 company = job.get("company") or ""
-                self.active_jobs[jid] = {"title": title, "company": company}
+                self.active_jobs[jid] = {
+                    "title": title,
+                    "company": company,
+                    "step": 1,
+                    "step_label": TAILOR_STEPS[0],
+                    "started_at": datetime.now(timezone.utc).isoformat(),
+                }
                 self._update_running_message()
 
-                angle = self.angles.pop(jid, "")
-                cfg = config_mgr.load()
-                profile = profile_mgr.load()
-                qa_entries = store.list_qa_entries()
-                provider = get_llm_provider(cfg.llm, secrets_mgr)
+                def on_step(step: int, label: str) -> None:
+                    info = self.active_jobs.get(jid)
+                    if info is not None:
+                        info["step"], info["step_label"] = step, label
 
+                angle = self.angles.pop(jid, "")
                 try:
-                    result = await tailor_svc.generate_tailored_package(
-                        provider, profile, job, qa_entries, extra_angle=angle
-                    )
+                    await _tailor_and_save(job, extra_angle=angle, on_step=on_step)
                 except Exception as first_exc:
                     err_s = str(first_exc).lower()
-                    if "429" in err_s or "resource_exhausted" in err_s or "rate" in err_s:
+                    if "429" in err_s or "resource_exhausted" in err_s or "rate limit" in err_s or "rate_limit" in err_s:
                         await asyncio.sleep(2.5)
-                        result = await tailor_svc.generate_tailored_package(
-                            provider, profile, job, qa_entries, extra_angle=angle
-                        )
+                        on_step(1, TAILOR_STEPS[0])
+                        await _tailor_and_save(job, extra_angle=angle, on_step=on_step)
                     else:
                         raise
-
-                pkg_with_urls = {
-                    **result["payload"],
-                    "model_used": result["model_used"],
-                    "cv_pdf_url": _artifact_url(result["cv_pdf_path"]),
-                    "cv_html_url": _artifact_url(result["cv_html_path"]),
-                    "cover_letter_pdf_url": _artifact_url(result["cover_letter_pdf_path"]),
-                    "cover_letter_html_url": _artifact_url(result["cover_letter_html_path"]),
-                    "artifact_dir": result["artifact_dir"],
-                }
-                store.save_tailored_package(
-                    jid,
-                    pkg_with_urls,
-                    result["cv_pdf_path"],
-                    result["cover_letter_pdf_path"],
-                )
                 self.completed_ids.append(jid)
         except asyncio.CancelledError:
             pass
         except Exception as exc:
             logger.exception("Tailor queue failed for job %s", jid)
+            self.last_errors[jid] = str(exc)
             self.failed.append({
                 "job_id": jid,
                 "title": title,
@@ -628,6 +736,7 @@ async def api_tailor_queue_status() -> dict[str, Any]:
 async def api_tailor_queue_enqueue(req: TailorQueueEnqueueRequest) -> dict[str, Any]:
     cfg = config_mgr.load()
     try:
+        require_name(profile_mgr.load())
         get_llm_provider(cfg.llm, secrets_mgr)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -685,6 +794,322 @@ async def api_audit_profile() -> dict[str, Any]:
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Profile audit failed: {exc}") from exc
     return suggestions.model_dump()
+
+
+# --- You: summary, About me notes, general CV, saved searches ---
+
+
+def _general_cv_status() -> dict[str, Any]:
+    pdf = tailor_svc.find_general_cv_pdf()
+    html_path, _ = tailor_svc.general_cv_paths(profile_mgr.load())
+    html_file = html_path if html_path.exists() else None
+    if html_file is None:
+        others = sorted(html_path.parent.glob("*_CV.html")) if html_path.parent.exists() else []
+        html_file = others[-1] if others else None
+    built_at = None
+    newest = pdf or html_file
+    if newest is not None:
+        built_at = datetime.fromtimestamp(newest.stat().st_mtime, tz=timezone.utc).isoformat()
+    profile_changed = False
+    if newest is not None and profile_mgr.path.exists():
+        profile_changed = profile_mgr.path.stat().st_mtime > newest.stat().st_mtime
+    return {
+        "exists": newest is not None,
+        "pdf_url": _artifact_url(str(pdf)) if pdf else None,
+        "html_url": _artifact_url(str(html_file)) if html_file else None,
+        "built_at": built_at,
+        # The profile was saved after this CV was made, so the CV may be out of date.
+        "profile_changed": profile_changed,
+    }
+
+
+@app.get("/api/you")
+async def api_you() -> dict[str, Any]:
+    """Everything the You page shows at a glance."""
+    cfg = config_mgr.load()
+    profile = profile_mgr.load()
+    clean = without_sample_details(profile)
+    about = about_me_store.load()
+    model = ""
+    provider_ready = True
+    try:
+        model = get_llm_provider(cfg.llm, secrets_mgr).current_model_name()
+    except (ValueError, KeyError):
+        provider_ready = False
+    provider_name = next(
+        (p["name"] for p in list_llm_providers(cfg.llm) if p["id"] == cfg.llm.active_provider),
+        cfg.llm.active_provider,
+    )
+    return {
+        "full_name": clean.full_name,
+        "headline": profile.headline,
+        "has_name": bool(clean.full_name.strip()),
+        "sample_leftovers": sample_leftovers(profile),
+        "roles": len(profile.experiences),
+        "projects": len(profile.projects),
+        "skills": sum(len(v) for v in profile.skills.values()),
+        "about_me_notes": AboutMe.note_count(about),
+        "answers": len(store.list_qa_entries()),
+        "searches": len(cfg.queries),
+        "searches_on": sum(1 for q in cfg.queries if q.enabled),
+        "blocked_employers": len(cfg.blocked_companies),
+        "provider_name": provider_name,
+        "provider_model": model,
+        "provider_ready": provider_ready,
+        "keys_encrypted": secrets_mgr.encrypts,
+        "sync_enabled": phone_sync.enabled,
+        "paired_phones": len(phone_sync.list_devices()),
+        "general_cv": _general_cv_status(),
+    }
+
+
+@app.get("/api/about-me")
+async def api_get_about_me() -> dict[str, Any]:
+    text = about_me_store.load()
+    return {"text": text, "max_chars": AboutMe.MAX_CHARS, "notes": AboutMe.note_count(text)}
+
+
+@app.put("/api/about-me")
+async def api_save_about_me(req: AboutMeRequest) -> dict[str, Any]:
+    if len(req.text.strip()) > AboutMe.MAX_CHARS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Keep your notes under {AboutMe.MAX_CHARS} characters. They are sent with every AI request.",
+        )
+    text = about_me_store.save(req.text)
+    return {"text": text, "max_chars": AboutMe.MAX_CHARS, "notes": AboutMe.note_count(text)}
+
+
+@app.get("/api/general-cv")
+async def api_general_cv_status() -> dict[str, Any]:
+    return _general_cv_status()
+
+
+@app.post("/api/general-cv")
+async def api_build_general_cv() -> dict[str, Any]:
+    """Build a CV from the whole profile that isn't aimed at one job. No AI call."""
+    try:
+        result = await tailor_svc.render_general_cv(profile_mgr.load())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {**_general_cv_status(), "pdf_error": result["pdf_error"]}
+
+
+@app.get("/api/cv-sections")
+async def api_cv_sections() -> dict[str, Any]:
+    """The sections a CV can have, in the standard order, for the section-order editor."""
+    return {"sections": cv_template.sections_for_client()}
+
+
+@app.get("/api/searches")
+async def api_searches() -> dict[str, Any]:
+    """Saved searches with the address of each one's normal results page on SEEK."""
+    cfg = config_mgr.load()
+    board = next((a for a in list_adapters() if a["source_id"] == cfg.default_board), None)
+    return {
+        "board_id": cfg.default_board,
+        "board_name": board["display_name"] if board else cfg.default_board,
+        "searches": [
+            {
+                "name": q.name,
+                "keywords": q.keywords,
+                "where": q.where,
+                "enabled": q.enabled,
+                "seek_url": search_page_url(cfg.default_board, q),
+            }
+            for q in cfg.queries
+        ],
+    }
+
+
+# --- Per-job chat about the CV and cover letter ---
+
+_chat_busy: set[int] = set()
+# The last chat cleared for each job, so Clear can be undone until the next restart.
+_cleared_chats: dict[int, list[DraftChatMessage]] = {}
+_CHAT_SCHEMA_CHARS = len(json.dumps(DraftChatReply.model_json_schema(), indent=2))
+
+
+def _chat_view(job: dict[str, Any], messages: list[DraftChatMessage]) -> dict[str, Any]:
+    latest_change = next((m.id for m in reversed(messages) if m.changed and not m.undone), None)
+    out = []
+    for m in messages:
+        view = m.for_client()
+        # Only the latest change can be undone: an older one would wipe the changes made after it.
+        view["can_undo"] = view["can_undo"] and m.id == latest_change
+        cost = draft_chat.format_usd(m.est_cost_usd)
+        view["cost_label"] = f"Cost: {cost}" if cost else (f"About {m.est_tokens} tokens" if m.est_tokens else "")
+        out.append(view)
+
+    hint = ""
+    try:
+        cfg = config_mgr.load()
+        model = get_llm_provider(cfg.llm, secrets_mgr).current_model_name()
+        system, user = draft_chat.build_prompt(
+            without_sample_details(profile_mgr.load()), job, _draft_of(job), messages, "", about_me_store.load()
+        )
+        hint = draft_chat.cost_hint(model, system, user, _CHAT_SCHEMA_CHARS)
+    except (ValueError, KeyError):
+        hint = "Add an AI key in You > AI provider to use the chat."
+    return {
+        "messages": out,
+        "has_draft": job.get("tailored_package") is not None,
+        "cost_hint": hint,
+        "sending": job["id"] in _chat_busy,
+        "can_restore": job["id"] in _cleared_chats and not messages,
+    }
+
+
+def _job_or_404(job_id: int) -> dict[str, Any]:
+    job = store.get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    return job
+
+
+@app.get("/api/jobs/{job_id}/chat")
+async def api_get_chat(job_id: int) -> dict[str, Any]:
+    job = _job_or_404(job_id)
+    return _chat_view(job, chat_store.load(job_id))
+
+
+@app.post("/api/jobs/{job_id}/chat")
+async def api_send_chat(job_id: int, req: ChatSendRequest) -> dict[str, Any]:
+    job = _job_or_404(job_id)
+    message = req.message.strip()
+    if not message:
+        raise HTTPException(status_code=400, detail="Type a message first.")
+    if job_id in _chat_busy:
+        raise HTTPException(status_code=409, detail="Still answering your last message.")
+    cfg = config_mgr.load()
+    try:
+        provider = get_llm_provider(cfg.llm, secrets_mgr)
+    except (ValueError, KeyError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    _chat_busy.add(job_id)
+    try:
+        history = chat_store.load(job_id)
+        messages = history + [DraftChatMessage(id=draft_chat.new_message_id(history), from_user=True, text=message)]
+        chat_store.save(job_id, messages)
+        _cleared_chats.pop(job_id, None)
+
+        model = provider.current_model_name()
+        about = about_me_store.load()
+        draft = _draft_of(job)
+        system, user = draft_chat.build_prompt(
+            without_sample_details(profile_mgr.load()), job, draft, history, message, about
+        )
+        try:
+            reply = await provider.generate_structured(
+                system_prompt=system, user_prompt=user, response_schema=DraftChatReply, temperature=0.4
+            )
+        except Exception as exc:
+            logger.warning("Draft chat failed for job %s: %s", job_id, exc)
+            messages.append(
+                DraftChatMessage(
+                    id=draft_chat.new_message_id(messages),
+                    from_user=False,
+                    text=f"That didn't go through: {exc}",
+                    failed=True,
+                )
+            )
+            chat_store.save(job_id, messages)
+            return {"job": job, **_chat_view(job, messages)}
+
+        in_tokens = draft_chat.estimate_tokens(len(system) + len(user) + _CHAT_SCHEMA_CHARS)
+        out_tokens = draft_chat.estimate_tokens(len(reply.model_dump_json()))
+
+        changed: list[str] = []
+        rebuild_note = ""
+        if draft is not None:
+            new_draft, changed = reply.apply_to(draft)
+            if changed:
+                try:
+                    job = await _save_draft(job, new_draft)
+                except ValueError as exc:
+                    changed = []
+                    rebuild_note = f" I couldn't save the change: {exc}"
+
+        declined = [m.note_suggestion for m in history if m.note_choice == "declined" and m.note_suggestion]
+        messages.append(
+            DraftChatMessage(
+                id=draft_chat.new_message_id(messages),
+                from_user=False,
+                text=(reply.reply.strip() or ("Done." if changed else "(no reply)")) + rebuild_note,
+                changed=changed,
+                previous_draft=draft.model_dump() if (changed and draft is not None) else None,
+                note_suggestion=AboutMe.suggestion_to_show(reply.remember_note, about, declined),
+                est_cost_usd=draft_chat.estimate_usd(model, in_tokens, out_tokens),
+                est_tokens=in_tokens + out_tokens,
+                model=model,
+            )
+        )
+        chat_store.save(job_id, messages)
+        return {"job": job, **_chat_view(job, messages)}
+    finally:
+        _chat_busy.discard(job_id)
+
+
+@app.post("/api/jobs/{job_id}/chat/{message_id}/undo")
+async def api_undo_chat_change(job_id: int, message_id: int) -> dict[str, Any]:
+    """Put the draft back to how it was before this reply changed it. Only the latest change can be undone."""
+    job = _job_or_404(job_id)
+    messages = chat_store.load(job_id)
+    latest = next((m for m in reversed(messages) if m.changed and not m.undone), None)
+    if latest is None or latest.id != message_id or latest.previous_draft is None:
+        raise HTTPException(status_code=409, detail="Only the latest change can be undone.")
+    try:
+        job = await _save_draft(job, TailoredApplicationPayload.model_validate(latest.previous_draft))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    latest.undone = True
+    chat_store.save(job_id, messages)
+    return {"job": job, **_chat_view(job, messages)}
+
+
+@app.post("/api/jobs/{job_id}/chat/{message_id}/note")
+async def api_answer_chat_note(job_id: int, message_id: int, req: ChatNoteRequest) -> dict[str, Any]:
+    """Save or turn down a note the AI offered for About me. Nothing is saved unless the person says so."""
+    job = _job_or_404(job_id)
+    messages = chat_store.load(job_id)
+    msg = next((m for m in messages if m.id == message_id and m.note_suggestion), None)
+    if msg is None:
+        raise HTTPException(status_code=404, detail="That note is no longer on offer.")
+    if req.save:
+        before = about_me_store.load()
+        after = AboutMe.add(before, msg.note_suggestion or "")
+        if after == before and not AboutMe._contains(before, msg.note_suggestion or ""):
+            raise HTTPException(
+                status_code=400, detail="Your About me notes are full. Shorten them in You > About me first."
+            )
+        about_me_store.save(after)
+        msg.note_choice = "saved"
+    else:
+        msg.note_choice = "declined"
+    chat_store.save(job_id, messages)
+    return {"job": job, **_chat_view(job, messages)}
+
+
+@app.delete("/api/jobs/{job_id}/chat")
+async def api_clear_chat(job_id: int) -> dict[str, Any]:
+    job = _job_or_404(job_id)
+    messages = chat_store.load(job_id)
+    if messages:
+        _cleared_chats[job_id] = messages
+        chat_store.save(job_id, [])
+    return {"job": job, **_chat_view(job, [])}
+
+
+@app.post("/api/jobs/{job_id}/chat/restore")
+async def api_restore_chat(job_id: int) -> dict[str, Any]:
+    """Undo for Clear."""
+    job = _job_or_404(job_id)
+    messages = _cleared_chats.pop(job_id, None)
+    if messages is None:
+        raise HTTPException(status_code=409, detail="That chat can't be brought back any more.")
+    chat_store.save(job_id, messages)
+    return {"job": job, **_chat_view(job, messages)}
 
 
 @app.get("/api/qa-bank")
@@ -928,9 +1353,10 @@ async def api_prepare_apply(job_id: int, req: PrepareApplyRequest | None = None)
     cl_pdf = job.get("cover_letter_pdf_path") or None
 
     if not cv_pdf:
-        generic_pdf = Path(BASE_DIR).parent / "CV_Generic.pdf"
-        if generic_pdf.exists():
-            cv_pdf = str(generic_pdf)
+        # No tailored CV for this job: fall back to the general CV made in You > CV profile.
+        general_pdf = tailor_svc.find_general_cv_pdf()
+        if general_pdf is not None:
+            cv_pdf = str(general_pdf)
 
     try:
         session = await copilot.prepare_application(

@@ -71,7 +71,7 @@ class GeminiProvider(LLMProvider):
         api_key = secrets.get_key(config.gemini_api_key_env)
         if not api_key:
             raise ValueError(
-                f"Gemini API key not configured. Add it in AI Settings or set {config.gemini_api_key_env}."
+                f"Gemini API key not configured. Add it in You > AI provider, or set {config.gemini_api_key_env}."
             )
         self._client = genai.Client(api_key=api_key)
 
@@ -180,7 +180,7 @@ class OpenAICompatibleProvider(LLMProvider):
         key = secrets.get_key(key_env)
         if require_key and not key:
             raise ValueError(
-                f"{self.display_name} key not configured. Add it in AI Providers or set {key_env}."
+                f"{self.display_name} key not configured. Add it in You > AI provider, or set {key_env}."
             )
         self._api_key = key or "ollama-local"
 
@@ -252,7 +252,7 @@ class AnthropicSlotProvider(LLMProvider):
         self._api_key = secrets.get_key(config.anthropic_api_key_env)
         if not self._api_key:
             raise ValueError(
-                f"Anthropic API key not configured. Add it in AI Settings or set {config.anthropic_api_key_env}."
+                f"Anthropic API key not configured. Add it in You > AI provider, or set {config.anthropic_api_key_env}."
             )
 
     def current_model_name(self) -> str:

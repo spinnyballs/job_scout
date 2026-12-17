@@ -18,9 +18,11 @@ desktop/data/
 desktop/config/secrets.json
 desktop/config/candidate_profile.json
 desktop/config/scanner_config.json
+desktop/config/about_me.txt
 config/secrets.json
 config/candidate_profile.json
 config/scanner_config.json
+config/about_me.txt
 .env
 .env.*
 

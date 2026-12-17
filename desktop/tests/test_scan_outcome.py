@@ -61,3 +61,16 @@ def test_genuinely_empty_scan_is_done(tmp_path, monkeypatch):
     state, _ = run(tmp_path, monkeypatch, 200)
     assert state.stage == "done"
     assert "0 new" in state.message
+
+
+def test_outcome_of_the_last_scan_is_kept_for_the_inbox(tmp_path):
+    from datetime import datetime, timezone
+
+    from app.models import ScanRunSummary
+
+    store = JobStore(tmp_path / "jobs.db")
+    run_id = store.create_scan_run("seek_nz")
+    summary = ScanRunSummary(run_id=run_id, started_at=datetime.now(timezone.utc), source="seek_nz")
+    store.finish_scan_run(summary, outcome_stage="error", outcome_message="SEEK is blocking this app's searches.")
+    last = store.get_stats()["last_run"]
+    assert last["outcome_stage"] == "error" and "blocking" in last["outcome_message"]
