@@ -41,9 +41,9 @@ android {
     }
 
     // The CV page design (styles, fonts, section list) is shared with the desktop app.
-    sourceSets["main"].resources {
-        srcDir("../../shared")
-        exclude("**/*.md")
+    sourceSets["main"].resources.srcDir("../../shared")
+    packaging {
+        resources.excludes += "cv_template/README.md"
     }
 }
 
