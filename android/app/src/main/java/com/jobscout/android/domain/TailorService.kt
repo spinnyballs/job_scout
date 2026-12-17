@@ -5,6 +5,7 @@ import com.jobscout.android.model.JobRecord
 import com.jobscout.android.model.LLMFitAnalysis
 import com.jobscout.android.model.QABankEntry
 import com.jobscout.android.model.TailoredApplicationPayload
+import com.jobscout.android.model.TailoredProjectBlock
 import com.jobscout.android.network.LlmProvider
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -15,6 +16,13 @@ import java.util.Locale
 object TailorService {
 
     private val json = Json { prettyPrint = true; encodeDefaults = true }
+
+    /** Shared with the job chat, so a chat edit doesn't shrink the CV again. */
+    val CV_LENGTH_RULES = listOf(
+        "The CV may run to TWO A4 pages. Use the space for real detail from the profile, and never pad, repeat or invent to fill it: a shorter CV is right when the profile is short.",
+        "List EVERY project in the profile, most relevant to this job first. Give the relevant ones 3-5 full bullets and the others 1-2.",
+        "Include every role in the profile that helps, with 3-6 full bullets each. A full bullet says what the candidate did, how and with which tools, and the result if the profile gives one."
+    )
 
     private val FIT_SCHEMA_HINT = """
         {
@@ -97,7 +105,7 @@ object TailorService {
             appendLine("You are crafting a precision-tailored engineering CV, cover letter, and screening-question draft for a New Zealand engineering role.")
             appendLine("STRICT ANTI-HALLUCINATION RULES:")
             appendLine(rulesBlock)
-            appendLine("- Keep the CV crisp and tightly formatted so it fits cleanly onto ONE A4 page (select top 3 most relevant projects, keep bullets punchy).")
+            CV_LENGTH_RULES.forEach { appendLine("- $it") }
             if (aboutMe.isNotBlank()) appendLine("- ${AboutMe.WRITING_RULE}")
             append("- Cover letter must be crisp, human, specific to the employer's actual product/domain, and 220–320 words.")
         }
@@ -131,7 +139,20 @@ object TailorService {
             schemaHintJson = TAILOR_SCHEMA_HINT,
             serializer = TailoredApplicationPayload.serializer(),
             temperature = 0.25
-        )
+        ).let { it.copy(selectedProjects = withAllProjects(it.selectedProjects, profile)) }
+    }
+
+    /**
+     * The AI's chosen projects, then any from the profile it left out with their own bullets,
+     * so every project is always on the CV.
+     */
+    fun withAllProjects(picked: List<TailoredProjectBlock>, profile: CandidateProfile): List<TailoredProjectBlock> {
+        fun key(name: String) = name.lowercase().replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
+        val ids = picked.map { it.projectId }.toSet()
+        val names = picked.map { key(it.name) }.toSet()
+        return picked + profile.projects
+            .filter { it.id !in ids && key(it.name) !in names }
+            .map { TailoredProjectBlock(projectId = it.id, name = it.name, bullets = it.bullets) }
     }
 
     private val AUDIT_SCHEMA_HINT = """

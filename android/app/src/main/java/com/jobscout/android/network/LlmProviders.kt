@@ -379,7 +379,7 @@ class AnthropicProvider(
         val augmentedSystem = "$systemPrompt\n\nReturn ONLY valid JSON matching this schema (no markdown fences):\n$schemaHintJson"
         val payload = buildJsonObject {
             put("model", config.anthropicModel)
-            put("max_tokens", 4096)
+            put("max_tokens", 8192) // room for a two-page CV and the cover letter
             put("temperature", temperature)
             put("stream", true)
             put("system", augmentedSystem)

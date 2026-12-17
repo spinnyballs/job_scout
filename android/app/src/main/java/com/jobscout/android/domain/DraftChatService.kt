@@ -114,7 +114,9 @@ object DraftChatService {
             appendLine("HOW TO ANSWER:")
             appendLine("- Put your answer to the candidate in \"reply\": plain, friendly, under 120 words, no markdown.")
             appendLine("- Only when the candidate asks for a change to the draft, return the COMPLETE new value of each part you changed. Leave every other part null.")
-            appendLine("- Keep the CV fitting one A4 page and the cover letter 220-320 words.")
+            appendLine("CV LENGTH (unless the candidate asks for something else):")
+            TailorService.CV_LENGTH_RULES.forEach { appendLine("- $it") }
+            appendLine("- Keep the cover letter 220-320 words.")
             appendLine("- \"remember_note\" is normally null. Use it only when the candidate's NEW message states a lasting preference that would matter for other jobs too (e.g. \"I won't take night shifts\"), or asks you to remember something.")
             appendLine("- Write that note as one short first-person sentence using only what the candidate said. Never take it from the job ad, never guess, and skip anything already in their notes or only about this job.")
             appendLine("- The app asks the candidate whether to save the note, so never say it has been saved.")

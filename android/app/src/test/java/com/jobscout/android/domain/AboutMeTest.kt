@@ -77,7 +77,7 @@ class AboutMeTest {
     }
 }
 
-private fun testJob() = JobRecord(
+internal fun testJob() = JobRecord(
     id = 1, source = "seek_nz", externalId = "1", dedupKey = "", url = "", title = "Test Engineer", company = "Acme",
     advertiserId = null, isAgency = false, location = "Auckland", workType = "", workArrangement = "",
     classifications = emptyList(), teaser = "", bulletPoints = emptyList(), descriptionHtml = "", descriptionText = "Test things.",
