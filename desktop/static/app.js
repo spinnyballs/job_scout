@@ -1292,6 +1292,7 @@ function syncProfileDraftFromDom() {
   _profileDraft.email = $("prof-email").value.trim();
   _profileDraft.location = $("prof-location").value.trim();
   _profileDraft.linkedin = $("prof-linkedin").value.trim();
+  _profileDraft.website = $("prof-website").value.trim();
   _profileDraft.work_rights = $("prof-work-rights").value.trim();
   _profileDraft.languages = $("prof-languages").value.trim();
   _profileDraft.base_summary = $("prof-summary").value.trim();
@@ -1305,6 +1306,7 @@ function renderProfileBioFields() {
   $("prof-email").value = p.email || "";
   $("prof-location").value = p.location || "";
   $("prof-linkedin").value = p.linkedin || "";
+  $("prof-website").value = p.website || "";
   $("prof-work-rights").value = p.work_rights || "";
   $("prof-languages").value = p.languages || "";
   $("prof-summary").value = p.base_summary || "";

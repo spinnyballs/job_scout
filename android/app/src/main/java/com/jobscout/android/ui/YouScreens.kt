@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -22,10 +23,12 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Forum
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -52,14 +55,16 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.jobscout.android.domain.AboutMe
 import com.jobscout.android.model.CandidateProfile
 import com.jobscout.android.model.QABankEntry
 import com.jobscout.android.model.ScannerConfig
 
 /** The pages reachable from the You tab. */
-enum class YouPage { PROFILE, ANSWERS, AI, SEARCHES, BLOCKED, SYNC }
+enum class YouPage { PROFILE, ABOUT_ME, ANSWERS, AI, SEARCHES, BLOCKED, SYNC }
 
 /**
  * You tab: one place for everything about the person and how the app works, as rows that
@@ -70,6 +75,7 @@ fun YouScreen(
     profile: CandidateProfile,
     config: ScannerConfig,
     answerCount: Int,
+    aboutMe: String,
     desktopPaired: Boolean,
     lastSyncSummary: String?,
     onOpen: (YouPage) -> Unit
@@ -101,6 +107,16 @@ fun YouScreen(
                 title = "CV profile",
                 summary = profileSummary(profile),
                 onClick = { onOpen(YouPage.PROFILE) }
+            )
+            HorizontalDivider(modifier = Modifier.padding(start = 56.dp))
+            YouRow(
+                icon = Icons.Default.Person,
+                title = "About me",
+                summary = when (val notes = AboutMe.noteCount(aboutMe)) {
+                    0 -> "Tell the AI what you want in a job"
+                    else -> plural(notes, "note the AI reads", "notes the AI reads")
+                },
+                onClick = { onOpen(YouPage.ABOUT_ME) }
             )
             HorizontalDivider(modifier = Modifier.padding(start = 56.dp))
             YouRow(
@@ -228,6 +244,45 @@ private fun YouRow(icon: ImageVector, title: String, summary: String, onClick: (
             Icons.AutoMirrored.Filled.KeyboardArrowRight,
             contentDescription = null,
             tint = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+/** About me: free-form notes on what the person wants, read by the AI in every job chat and draft. */
+@Composable
+fun AboutMeScreen(saved: String, onSave: (String) -> Unit) {
+    var text by rememberSaveable(saved) { mutableStateOf(saved) }
+    val dirty = text.trim() != saved.trim()
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(
+            "The AI reads these notes in every job chat, when it checks your fit and when it writes your CV and cover letter. " +
+                "Chats can suggest a note, but nothing is added unless you tap Save.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        OutlinedTextField(
+            value = text,
+            onValueChange = { text = it.take(AboutMe.MAX_CHARS) },
+            label = { Text("Your notes, one per line") },
+            placeholder = { Text("- I won't take night shifts\n- I prefer small teams\n- Keep my cover letters informal") },
+            supportingText = { Text("${text.length} of ${AboutMe.MAX_CHARS} characters") },
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+            minLines = 8,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Button(onClick = { onSave(text) }, enabled = dirty, modifier = Modifier.fillMaxWidth()) {
+            Text(if (dirty) "Save" else "Saved ✓")
+        }
+        Text(
+            "Your notes are saved on this phone and aren't synced to the desktop app. They are sent to the AI provider you chose, like your CV profile.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
 }

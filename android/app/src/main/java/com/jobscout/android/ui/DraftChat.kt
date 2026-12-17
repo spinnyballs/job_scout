@@ -20,6 +20,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -43,6 +44,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import com.jobscout.android.domain.CostEstimator
 import com.jobscout.android.domain.DraftChatMessage
+import com.jobscout.android.domain.NoteChoice
 
 /** Everything the job page needs to show the CV / cover letter chat. */
 data class DraftChatUi(
@@ -51,7 +53,9 @@ data class DraftChatUi(
     val costHint: String? = null,
     val onSend: (String) -> Unit = {},
     val onUndo: (Long) -> Unit = {},
-    val onClear: () -> Unit = {}
+    val onClear: () -> Unit = {},
+    /** Saves (true) or turns down (false) the About me note offered by a message. */
+    val onAnswerNote: (Long, Boolean) -> Unit = { _, _ -> }
 )
 
 private val NoDraftSuggestions = listOf(
@@ -113,6 +117,7 @@ fun DraftChatSection(chat: DraftChatUi, hasDraft: Boolean, jobId: Long) {
                 canUndo = m.id == latestChangeId && m.previousDraft != null && !chat.sending,
                 onUndo = { chat.onUndo(m.id) }
             )
+            m.noteSuggestion?.let { note -> NoteOffer(note, m.noteChoice) { save -> chat.onAnswerNote(m.id, save) } }
         }
 
         if (chat.sending) {
@@ -158,6 +163,35 @@ fun DraftChatSection(chat: DraftChatUi, hasDraft: Boolean, jobId: Long) {
         }
         chat.costHint?.let {
             Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+/** Asks whether to keep a preference from the chat in About me, so every job's chat knows it. */
+@Composable
+private fun NoteOffer(note: String, choice: NoteChoice, onAnswer: (Boolean) -> Unit) {
+    when (choice) {
+        NoteChoice.DECLINED -> return
+        NoteChoice.SAVED -> Text(
+            "Saved to About me: \"$note\"",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        NoteChoice.PENDING -> Column(
+            modifier = Modifier
+                .widthIn(max = 300.dp)
+                .background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(12.dp))
+                .padding(12.dp)
+                .semantics { liveRegion = LiveRegionMode.Polite },
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            val color = MaterialTheme.colorScheme.onSecondaryContainer
+            Text("Remember this for every job?", style = MaterialTheme.typography.labelLarge, color = color)
+            Text("\"$note\"", style = MaterialTheme.typography.bodyMedium, color = color)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(onClick = { onAnswer(true) }) { Text("Save") }
+                TextButton(onClick = { onAnswer(false) }) { Text("No thanks") }
+            }
         }
     }
 }

@@ -269,7 +269,7 @@ class AnthropicSlotProvider(LLMProvider):
         schema_json = response_schema.model_json_schema()
         payload = {
             "model": self.config.anthropic_model,
-            "max_tokens": 4096,
+            "max_tokens": 8192,  # room for a two-page CV and the cover letter
             "temperature": temperature,
             "system": system_prompt,
             "tools": [
