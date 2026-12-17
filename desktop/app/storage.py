@@ -255,6 +255,8 @@ class JobStore:
             self._ensure_column(conn, "jobs", "synced_from_phone", "INTEGER NOT NULL DEFAULT 0")
             self._ensure_column(conn, "jobs", "synced_at", "TEXT")
             self._ensure_column(conn, "jobs", "status_updated_at", "TEXT")
+            self._ensure_column(conn, "scan_runs", "outcome_stage", "TEXT DEFAULT ''")
+            self._ensure_column(conn, "scan_runs", "outcome_message", "TEXT DEFAULT ''")
             conn.execute(
                 """
                 UPDATE jobs
@@ -290,14 +292,17 @@ class JobStore:
             )
             return int(cur.lastrowid)
 
-    def finish_scan_run(self, summary: ScanRunSummary) -> None:
+    def finish_scan_run(
+        self, summary: ScanRunSummary, *, outcome_stage: str = "done", outcome_message: str = ""
+    ) -> None:
         with self._conn() as conn:
             conn.execute(
                 """
                 UPDATE scan_runs
                 SET finished_at = ?, queries_run = ?, total_fetched = ?,
                     new_jobs = ?, updated_jobs = ?, blocked_jobs = ?,
-                    details_fetched = ?, salaries_probed = ?, errors_json = ?
+                    details_fetched = ?, salaries_probed = ?, errors_json = ?,
+                    outcome_stage = ?, outcome_message = ?
                 WHERE id = ?
                 """,
                 (
@@ -310,6 +315,8 @@ class JobStore:
                     summary.details_fetched,
                     summary.salaries_probed,
                     json.dumps(summary.errors),
+                    outcome_stage,
+                    outcome_message,
                     summary.run_id,
                 ),
             )
@@ -695,6 +702,7 @@ class JobStore:
             "artifact_dir",
             "cv_pdf_path",
             "cover_letter_pdf_path",
+            "pdf_error",
         ):
             pkg.pop(pdf_key, None)
         return pkg

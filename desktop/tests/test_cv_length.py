@@ -9,6 +9,7 @@ from app.tailor import ApplicationTailorService, with_all_projects
 
 PROFILE = build_default_candidate_profile().model_copy(
     update={
+        "full_name": "Alex Tane",
         "projects": [
             ProjectItem(id="p1", name="Power monitor", bullets=["Built it."]),
             ProjectItem(id="p2", name="DC-DC converter", bullets=["Designed it."]),
