@@ -47,6 +47,7 @@ data class DraftChatReply(
     @SerialName("selected_experiences") val selectedExperiences: List<TailoredExperienceBlock>? = null,
     @SerialName("selected_projects") val selectedProjects: List<TailoredProjectBlock>? = null,
     @SerialName("tailored_skills") val tailoredSkills: Map<String, String>? = null,
+    @SerialName("section_order") val sectionOrder: List<String>? = null,
     @SerialName("cover_letter_subject") val coverLetterSubject: String? = null,
     @SerialName("cover_letter_body") val coverLetterBody: String? = null,
     @SerialName("suggested_screening_answers") val suggestedScreeningAnswers: Map<String, String>? = null,
@@ -61,6 +62,9 @@ data class DraftChatReply(
         selectedExperiences?.takeIf { it.isNotEmpty() && it != d.selectedExperiences }?.let { d = d.copy(selectedExperiences = it); changed += "Experience" }
         selectedProjects?.takeIf { it.isNotEmpty() && it != d.selectedProjects }?.let { d = d.copy(selectedProjects = it); changed += "Projects" }
         tailoredSkills?.takeIf { it.isNotEmpty() && it != d.tailoredSkills }?.let { d = d.copy(tailoredSkills = it); changed += "Skills" }
+        // The person asked for this order in the chat, so a section they dropped stays dropped.
+        sectionOrder?.takeIf { it.isNotEmpty() }?.let(CvTemplate::orderForPage)
+            ?.takeIf { it != CvTemplate.orderForPage(d.sectionOrder) }?.let { d = d.copy(sectionOrder = it); changed += "Section order" }
         coverLetterSubject?.takeIf { it.isNotBlank() && it != d.coverLetterSubject }?.let { d = d.copy(coverLetterSubject = it); changed += "Cover letter subject" }
         coverLetterBody?.takeIf { it.isNotBlank() && it != d.coverLetterBody }?.let { d = d.copy(coverLetterBody = it); changed += "Cover letter" }
         suggestedScreeningAnswers?.takeIf { it.isNotEmpty() && it != d.suggestedScreeningAnswers }?.let { d = d.copy(suggestedScreeningAnswers = it); changed += "Screening answers" }
@@ -88,6 +92,7 @@ object DraftChatService {
           "selected_experiences": [{"experience_id": "string", "role": "string", "company": "string", "location": "string", "dates": "string", "bullets": ["string"]}] or null,
           "selected_projects": [{"project_id": "string", "name": "string", "bullets": ["string"]}] or null,
           "tailored_skills": {"Category": "comma-separated items"} or null,
+          "section_order": ["section id"] or null,
           "cover_letter_subject": "string or null",
           "cover_letter_body": "string or null",
           "suggested_screening_answers": {"Exact question text": "Draft answer"} or null,
@@ -114,6 +119,7 @@ object DraftChatService {
             appendLine("HOW TO ANSWER:")
             appendLine("- Put your answer to the candidate in \"reply\": plain, friendly, under 120 words, no markdown.")
             appendLine("- Only when the candidate asks for a change to the draft, return the COMPLETE new value of each part you changed. Leave every other part null.")
+            appendLine("- \"section_order\" lists the sections on the CV from top to bottom, using only these ids: ${CvTemplate.defaultOrder.joinToString(", ")}. Return it only when the candidate asks to move, remove or bring back a section. A section you leave out is taken off the CV.")
             appendLine("CV LENGTH (unless the candidate asks for something else):")
             TailorService.CV_LENGTH_RULES.forEach { appendLine("- $it") }
             appendLine("- Keep the cover letter 220-320 words.")

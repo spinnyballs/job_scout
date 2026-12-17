@@ -11,6 +11,7 @@ import androidx.work.WorkManager
 import com.jobscout.android.data.AboutMeStore
 import com.jobscout.android.data.ConfigRepository
 import com.jobscout.android.data.DraftChatStore
+import com.jobscout.android.domain.CvTemplate
 import com.jobscout.android.domain.CostEstimator
 import com.jobscout.android.domain.AboutMe
 import com.jobscout.android.domain.DraftChatMessage
@@ -965,6 +966,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             refreshJobs()
             updateDraftChat(jobId) { list -> list.map { if (it.id == messageId) it.copy(undone = true) else it } }
             _toastMessage.value = "Change undone. Build PDFs again to update them."
+        }
+    }
+
+    /**
+     * Saves the CV section order the person chose on the job page. The PDFs no longer match,
+     * so they are cleared and the page offers Build PDFs (no AI call).
+     */
+    fun setCvSectionOrder(jobId: Long, order: List<String>) {
+        viewModelScope.launch {
+            val rec = onDb { getJob(jobId) } ?: return@launch
+            val draft = rec.tailoredPackage ?: return@launch
+            val newOrder = CvTemplate.orderForPage(order)
+            if (newOrder == CvTemplate.orderForPage(draft.sectionOrder)) return@launch
+            onDb {
+                saveTailoredPackage(
+                    jobId = jobId,
+                    payload = draft.copy(sectionOrder = newOrder),
+                    modelUsed = rec.tailoredModelUsed ?: "saved",
+                    cvPdfPath = null,
+                    clPdfPath = null
+                )
+            }
+            refreshJobs()
+            _toastMessage.value = "CV sections saved. Build PDFs to update them."
         }
     }
 

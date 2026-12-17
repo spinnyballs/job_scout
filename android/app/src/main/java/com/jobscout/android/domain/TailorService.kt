@@ -48,12 +48,18 @@ object TailorService {
             {"project_id": "string", "name": "string", "bullets": ["string"]}
           ],
           "tailored_skills": {"Category": "comma-separated items"},
+          "section_order": ["section id"],
           "cover_letter_subject": "string",
           "cover_letter_body": "string",
           "suggested_screening_answers": {"Exact question text": "Draft answer"},
           "truth_audit_notes": ["string"]
         }
     """.trimIndent()
+
+    /** Tells the AI how to fill in "section_order". The profile summary always comes first. */
+    val SECTION_ORDER_RULE: String
+        get() = "\"section_order\" is the order of the CV's sections after the profile summary. " +
+            "Use each of these ids exactly once: ${CvTemplate.movable.joinToString(", ") { it.id }}. ${CvTemplate.aiGuidance}"
 
     suspend fun analyzeFit(
         provider: LlmProvider,
@@ -108,6 +114,7 @@ object TailorService {
             appendLine(rulesBlock)
             CV_LENGTH_RULES.forEach { appendLine("- $it") }
             if (aboutMe.isNotBlank()) appendLine("- ${AboutMe.WRITING_RULE}")
+            appendLine("- $SECTION_ORDER_RULE")
             append("- Cover letter must be crisp, human, specific to the employer's actual product/domain, and 220–320 words.")
         }
 
@@ -140,7 +147,12 @@ object TailorService {
             schemaHintJson = TAILOR_SCHEMA_HINT,
             serializer = TailoredApplicationPayload.serializer(),
             temperature = 0.25
-        ).let { it.copy(selectedProjects = withAllProjects(it.selectedProjects, profile)) }
+        ).let {
+            it.copy(
+                selectedProjects = withAllProjects(it.selectedProjects, profile),
+                sectionOrder = CvTemplate.orderFromAi(it.sectionOrder)
+            )
+        }
     }
 
     /**
@@ -259,123 +271,96 @@ object TailorService {
         }
     }
 
-    /** Contact details for the document header, leaving out any that aren't filled in. */
-    private fun contactLine(profile: CandidateProfile): String =
-        listOf(profile.phone, profile.email, profile.location, profile.linkedin, profile.website)
-            .filter { it.isNotBlank() }
-            .joinToString(" · ") { esc(it.trim()) }
-
-    fun renderCvHtml(profile: CandidateProfile, tailored: TailoredApplicationPayload): String {
-        val expHtml = tailored.selectedExperiences.joinToString("") { exp ->
-            val bullets = exp.bullets.joinToString("\n") { "<li>${esc(it)}</li>" }
-            """
-            <div class="entry">
-              <div class="entry-head">
-                <div><strong>${esc(exp.role)}</strong> — ${esc(exp.company)}, ${esc(exp.location)}</div>
-                <div class="dates">${esc(exp.dates)}</div>
-              </div>
-              <ul>$bullets</ul>
-            </div>
-            """.trimIndent()
-        }
-
-        val projHtml = tailored.selectedProjects.joinToString("") { proj ->
-            val bullets = proj.bullets.joinToString("\n") { "<li>${esc(it)}</li>" }
-            """
-            <div class="entry compact">
-              <div class="proj-title"><strong>${esc(proj.name)}</strong></div>
-              <ul>$bullets</ul>
-            </div>
-            """.trimIndent()
-        }
-
-        val eduHtml = profile.education.joinToString("") { ed ->
-            """
-            <div class="entry-head">
-              <div><strong>${esc(ed["degree"] ?: "")}</strong> — ${esc(ed["institution"] ?: "")}</div>
-              <div class="dates">${esc(ed["dates"] ?: "")}</div>
-            </div>
-            <div class="subline">${esc(ed["details"] ?: "")}</div>
-            """.trimIndent()
-        }
-
-        val skillsHtml = tailored.tailoredSkills.entries
-            .filter { it.value.isNotBlank() }
-            .joinToString("\n") { (cat, value) ->
-                "<tr><td class='sk-cat'>${esc(cat)}:</td><td>${esc(value)}</td></tr>"
-            }
-
-        val extraProj = if (profile.additionalProjects.isNotEmpty()) {
-            "<div class='subline'><strong>Additional Projects:</strong> ${esc(profile.additionalProjects.joinToString(" · "))}</div>"
-        } else ""
-
+    /** The start of a page: the stylesheet, then the name, headline and contact details. */
+    private fun pageStart(profile: CandidateProfile, kind: String, css: String, headline: String): String {
+        val contact = listOf(
+            "Phone" to profile.phone, "Email" to profile.email, "Location" to profile.location,
+            "LinkedIn" to profile.linkedin, "Web" to profile.website
+        ).filter { it.second.isNotBlank() }
+            .joinToString("\n") { (label, value) -> "    <div><b>$label:</b> ${esc(value.trim())}</div>" }
         return """<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
-<title>${esc(profile.fullName)} - CV</title>
+<title>${esc(profile.fullName)} - $kind</title>
 <style>
-  @page { size: A4; margin: 10mm 13mm 10mm 13mm; }
-  body {
-    font-family: "Segoe UI", Roboto, Arial, sans-serif;
-    color: #1e2430;
-    font-size: 9pt;
-    line-height: 1.3;
-    margin: 0;
-  }
-  .header { border-bottom: 1.5px solid #2563eb; padding-bottom: 5px; margin-bottom: 7px; }
-  h1 { margin: 0; font-size: 16.5pt; letter-spacing: 0.4px; color: #0f172a; }
-  .headline { font-size: 9.6pt; font-weight: 600; color: #1d4ed8; margin: 1px 0 3px; }
-  .contact { font-size: 8.4pt; color: #334155; line-height: 1.35; }
-  h2 {
-    font-size: 9.4pt;
-    text-transform: uppercase;
-    letter-spacing: 0.7px;
-    color: #0f172a;
-    border-bottom: 1px solid #cbd5e1;
-    padding-bottom: 2px;
-    margin: 8px 0 4px;
-    break-after: avoid;
-  }
-  p.summary { margin: 0 0 4px; }
-  .entry { margin-bottom: 5px; break-inside: avoid; }
-  .entry.compact { margin-bottom: 4px; break-inside: avoid; }
-  .entry-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
-  .dates { font-size: 8.4pt; color: #475569; white-space: nowrap; font-style: italic; }
-  .proj-title { margin-bottom: 1px; }
-  .subline { font-size: 8.6pt; color: #334155; margin-top: 2px; }
-  ul { margin: 1.5px 0 0; padding-left: 15px; }
-  li { margin-bottom: 1.5px; }
-  table.skills { width: 100%; border-collapse: collapse; font-size: 8.8pt; break-inside: avoid; }
-  table.skills td { padding: 1px 4px 1px 0; vertical-align: top; }
-  td.sk-cat { width: 155px; font-weight: 600; color: #0f172a; white-space: nowrap; }
+$css
 </style>
 </head>
 <body>
-  <div class="header">
-    <h1>${esc(profile.fullName.uppercase())}</h1>
-    <div class="headline">${esc(tailored.tailoredHeadline)}</div>
-    <div class="contact">
-      ${contactLine(profile)}<br/>
-      <strong>Work Rights:</strong> ${esc(profile.workRights)} | <strong>Languages:</strong> ${esc(profile.languages)}
-    </div>
+<header>
+  <div>
+    <h1>${esc(profile.fullName)}</h1>
+${if (headline.isNotBlank()) "    <div class=\"headline\">${esc(headline.trim())}</div>" else ""}
   </div>
+  <div class="contact">
+$contact
+  </div>
+</header>"""
+    }
 
-  <h2>Profile</h2>
-  <p class="summary">${esc(tailored.tailoredSummary)}</p>
+    private fun bulletList(bullets: List<String>): String {
+        val items = bullets.filter { it.isNotBlank() }
+        return if (items.isEmpty()) "" else "<ul>${items.joinToString("") { "<li>${esc(it)}</li>" }}</ul>"
+    }
 
-  <h2>Work Experience</h2>
-  $expHtml
+    /**
+     * The CV as one HTML page. The sections are separate blocks laid out in the order saved
+     * with the draft; a block with nothing in it is left out.
+     */
+    fun renderCvHtml(profile: CandidateProfile, tailored: TailoredApplicationPayload): String {
+        val experience = tailored.selectedExperiences.joinToString("\n") { exp ->
+            val org = listOf(exp.company, exp.location).filter { it.isNotBlank() }.joinToString(", ") { esc(it) }
+            """<div class="entry">
+  <div class="head"><div><span class="role">${esc(exp.role)}</span>${if (org.isNotEmpty()) ", <span class=\"org\">$org</span>" else ""}</div><div class="dates">${esc(exp.dates)}</div></div>
+  ${bulletList(exp.bullets)}
+</div>"""
+        }
 
-  <h2>Education</h2>
-  $eduHtml
+        val education = profile.education.filter { ed -> ed.values.any { it.isNotBlank() } }.joinToString("\n") { ed ->
+            fun line(key: String, cls: String) =
+                ed[key]?.takeIf { it.isNotBlank() }?.let { "\n  <div class=\"$cls\">${esc(it)}</div>" } ?: ""
+            """<div class="entry">
+  <div class="head"><div class="role">${esc(ed["degree"] ?: "")}</div><div class="dates">${esc(ed["dates"] ?: "")}</div></div>${line("institution", "org")}${line("details", "sub")}
+</div>"""
+        }
 
-  <h2>Key Engineering Projects</h2>
-  $projHtml
-  $extraProj
+        val otherProjects = profile.additionalProjects.filter { it.isNotBlank() }
+        val projects = (
+            tailored.selectedProjects.map { proj ->
+                """<div class="entry">
+  <div class="role">${esc(proj.name)}</div>
+  ${bulletList(proj.bullets)}
+</div>"""
+            } + if (otherProjects.isEmpty()) emptyList() else listOf(
+                "<div class=\"entry sub\"><b>Other projects:</b> ${esc(otherProjects.joinToString(", "))}</div>"
+            )
+            ).joinToString("\n")
 
-  <h2>Technical Skills</h2>
-  <table class="skills">$skillsHtml</table>
+        val skillRows = tailored.tailoredSkills.entries.filter { it.value.isNotBlank() }
+            .joinToString("\n") { (cat, value) -> "  <tr><td class=\"k\">${esc(cat)}</td><td>${esc(value)}</td></tr>" }
+
+        val blocks = mapOf(
+            "profile" to if (tailored.tailoredSummary.isBlank()) "" else "<p>${esc(tailored.tailoredSummary)}</p>",
+            "experience" to experience,
+            "education" to education,
+            "projects" to projects,
+            "skills" to if (skillRows.isEmpty()) "" else "<table>\n$skillRows\n</table>"
+        )
+        val sections = CvTemplate.orderForPage(tailored.sectionOrder).mapNotNull { id ->
+            val block = blocks[id].orEmpty()
+            if (block.isBlank()) null
+            else "<section>\n<h2><span>${esc(CvTemplate.title(id))}</span></h2>\n<div class=\"body\">\n$block\n</div>\n</section>"
+        }.joinToString("\n\n")
+
+        val strip = listOf("Work rights" to profile.workRights, "Languages" to profile.languages)
+            .filter { it.second.isNotBlank() }
+            .joinToString("") { (label, value) -> "<span><b>$label:</b> ${esc(value.trim())}</span>" }
+
+        return """${pageStart(profile, "CV", CvTemplate.cvCss, tailored.tailoredHeadline)}
+${if (strip.isNotEmpty()) "<div class=\"strip\">$strip</div>" else ""}
+
+$sections
 </body>
 </html>"""
     }
@@ -473,48 +458,15 @@ object TailorService {
         val monthName = today.month.getDisplayName(TextStyle.FULL, Locale.ENGLISH)
         val dateStr = "${today.dayOfMonth} $monthName ${today.year}"
 
-        return """<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8" />
-<title>${esc(profile.fullName)} - Cover Letter</title>
-<style>
-  @page { size: A4; margin: 18mm 20mm 18mm 20mm; }
-  body {
-    font-family: "Segoe UI", Roboto, Arial, sans-serif;
-    color: #1e2430;
-    font-size: 10pt;
-    line-height: 1.5;
-    margin: 0;
-  }
-  .header { border-bottom: 1.5px solid #2563eb; padding-bottom: 6px; margin-bottom: 16px; }
-  h1 { margin: 0; font-size: 16.5pt; letter-spacing: 0.4px; color: #0f172a; }
-  .headline { font-size: 9.6pt; font-weight: 600; color: #1d4ed8; margin: 1px 0 3px; }
-  .contact { font-size: 8.6pt; color: #334155; }
-  .date { font-size: 9.4pt; color: #475569; margin-bottom: 10px; }
-  .subject { font-weight: 700; color: #0f172a; margin-bottom: 14px; font-size: 10.4pt; }
-  .salutation { margin-bottom: 11px; font-weight: 600; color: #0f172a; }
-  p { margin: 0 0 11px; }
-  .signoff { margin-top: 16px; }
-  .sig-name { margin-top: 12px; font-weight: 700; color: #0f172a; }
-</style>
-</head>
-<body>
-  <div class="header">
-    <h1>${esc(profile.fullName.uppercase())}</h1>
-    ${if (subtitle.isNotBlank()) "<div class=\"headline\">${esc(subtitle)}</div>" else ""}
-    <div class="contact">
-      ${contactLine(profile)}
-    </div>
-  </div>
-  <div class="date">${esc(dateStr)}</div>
-  <div class="subject">${esc(subj)}</div>
-  <div class="salutation">${esc(salutation)}</div>
-  $bodyHtml
-  <div class="signoff">
-    <div>${esc(closing)}</div>
-    <div class="sig-name">${esc(profile.fullName)}</div>
-  </div>
+        return """${pageStart(profile, "Cover Letter", CvTemplate.coverLetterCss, subtitle)}
+<div class="date">${esc(dateStr)}</div>
+<div class="subject">${esc(subj)}</div>
+<div class="salutation">${esc(salutation)}</div>
+$bodyHtml
+<div class="signoff">
+  <div>${esc(closing)}</div>
+  <div class="sig-name">${esc(profile.fullName)}</div>
+</div>
 </body>
 </html>"""
     }

@@ -1,0 +1,10 @@
+{
+  "sections": [
+    { "id": "profile", "title": "Profile", "pinned": true, "required": true },
+    { "id": "experience", "title": "Experience", "pinned": false, "required": true },
+    { "id": "education", "title": "Education", "pinned": false, "required": true },
+    { "id": "projects", "title": "Projects", "pinned": false, "required": true },
+    { "id": "skills", "title": "Skills", "pinned": false, "required": true }
+  ],
+  "ai_guidance": "Put the section that best proves fit for THIS job first. For example, lead with skills for a hands-on technician role that lists tools and equipment, with experience when the work history matches the role, and with projects or education for a graduate role where they are the strongest evidence."
+}
