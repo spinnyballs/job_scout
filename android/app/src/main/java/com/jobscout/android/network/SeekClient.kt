@@ -108,6 +108,21 @@ query jobDetails(${'$'}jobId: ID!, ${'$'}jobDetailsViewedCorrelationId: String!,
             )
         )
 
+        /** The normal SEEK results page for a saved search, for opening in the browser or SEEK app. */
+        fun searchPageUrl(boardId: String, query: SearchQueryConfig): String {
+            val board = BOARDS[boardId] ?: BOARDS.getValue("seek_nz")
+            val url = "${board.jobUrlPrefix}s".toHttpUrl().newBuilder()
+                .addQueryParameter("keywords", query.keywords)
+            if (query.where.isNotBlank()) url.addQueryParameter("where", query.where)
+            if (query.dateRangeDays != null) url.addQueryParameter("daterange", query.dateRangeDays.toString())
+            if (!query.workType.isNullOrBlank()) url.addQueryParameter("worktype", query.workType)
+            if (query.salaryMin != null || query.salaryMax != null) {
+                url.addQueryParameter("salaryrange", "${query.salaryMin ?: 0}-${query.salaryMax ?: 999999}")
+                url.addQueryParameter("salarytype", "annual")
+            }
+            return url.build().toString()
+        }
+
         fun parseSeekUrlOrId(rawInput: String, defaultBoard: String = "seek_nz"): Pair<String, String> {
             val text = rawInput.trim()
             require(text.isNotEmpty()) { "Please paste a SEEK job URL or numeric job ID." }

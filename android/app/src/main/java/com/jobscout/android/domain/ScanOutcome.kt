@@ -20,7 +20,7 @@ fun scanOutcome(
         queriesTotal == 0 ->
             ScanOutcome("error", "No searches are turned on, so there was nothing to scan.")
         blocked && fetched == 0 ->
-            ScanOutcome("error", "SEEK is blocking this app's searches, so no jobs could be loaded. You can still add jobs with a SEEK link.")
+            ScanOutcome("error", "SEEK is blocking this app's searches, so no jobs could be loaded. Open a search on SEEK below instead, then share the jobs you like to Job Scout.")
         blocked ->
             ScanOutcome("done", "$done. SEEK then blocked the remaining searches.")
         queriesFailed >= queriesTotal && fetched == 0 ->

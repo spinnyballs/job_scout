@@ -246,6 +246,8 @@ fun JobScoutApp(vm: MainViewModel) {
                         InboxScreen(
                             jobs = inboxJobs,
                             scanProgress = scanProgress,
+                            savedSearches = config.queries.filter { it.enabled },
+                            onOpenSearch = { vm.openSearchOnSeek(it) },
                             searchText = searchText,
                             tailor = tailor,
                             callbacks = listCallbacks,
